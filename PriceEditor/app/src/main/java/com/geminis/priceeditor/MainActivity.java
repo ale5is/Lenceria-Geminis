@@ -158,7 +158,7 @@ public final class MainActivity extends Activity {
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
         JSONObject cached=findByOriginal(currentImageUri.toString());
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<7 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<8) runOfflineOcr();
         else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
@@ -315,35 +315,51 @@ public final class MainActivity extends Activity {
     }
 
     // One serial worker handles current and upcoming images, keeping RAM bounded.
-    private void enqueueFolderPreanalysis(int firstIndex) {
-        for(int i=Math.max(0,firstIndex);i<sourceImages.size();i++) {
-            final DocumentFile file=sourceImages.get(i);
-            final Uri uri=file.getUri();
-            final String name=file.getName()==null?"articulo":file.getName();
-            JSONObject cached=findByOriginal(uri.toString());
-            if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=7
-                &&!cached.optString("originalPrice","").isEmpty()) continue;
-            synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
-            ocrExecutor.execute(()->{
+    // Process strictly in folder order, ten images per batch. Only one OCR worker is active.
+    private void enqueueFolderPreanalysis(final int firstIndex) {
+        if(firstIndex>=sourceImages.size()) {
+            runOnUiThread(()->updateOcrStatus("Análisis de carpeta terminado · "+sourceImages.size()+" imágenes revisadas."));
+            return;
+        }
+        final int batchEnd=Math.min(sourceImages.size(),firstIndex+10);
+        ocrExecutor.execute(()->{
+            int completed=firstIndex;
+            for(int i=firstIndex;i<batchEnd;i++) {
+                DocumentFile file=sourceImages.get(i);
+                Uri uri=file.getUri();
+                String name=file.getName()==null?"articulo":file.getName();
+                JSONObject cached=findByOriginal(uri.toString());
+                if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=8) {
+                    completed=i+1;
+                    continue;
+                }
+                synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) { completed=i+1; continue; } }
                 Bitmap bitmap=null;
                 try {
+                    runOnUiThread(()->updateOcrStatus("Analizando imagen "+(i+1)+" de "+sourceImages.size()+" · lote "+(firstIndex/10+1)+"…"));
                     bitmap=decode(uri);
                     if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
                     int max=Math.max(bitmap.getWidth(),bitmap.getHeight());
                     float scale=max>1800?1800f/max:1f;
-                    Bitmap source=scale<1f
+                    Bitmap input=scale<1f
                         ? Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(bitmap.getWidth()*scale)),
                             Math.max(1,Math.round(bitmap.getHeight()*scale)),true)
                         : bitmap.copy(Bitmap.Config.ARGB_8888,false);
-                    performOfflineOcr(uri,name,source);
+                    performOfflineOcr(uri,name,input);
                 } catch(Exception e) {
-                    android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
+                    android.util.Log.w("PriceEditorOCR","Error en imagen "+(i+1)+": "+name,e);
+                    runOnUiThread(()->updateOcrStatus("No se pudo analizar "+name+"; continúo con la siguiente."));
                 } finally {
                     if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
                     synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
                 }
-            });
-        }
+                completed=i+1;
+            }
+            final int done=completed;
+            runOnUiThread(()->updateOcrStatus("Lote terminado: "+done+" / "+sourceImages.size()+" imágenes analizadas."));
+            if(batchEnd<sourceImages.size()) enqueueFolderPreanalysis(batchEnd);
+            else runOnUiThread(()->updateOcrStatus("Análisis de carpeta terminado · "+sourceImages.size()+" imágenes revisadas."));
+        });
     }
 
     private void performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source) {
@@ -365,8 +381,8 @@ public final class MainActivity extends Activity {
                 // Price recognition is driven by the currency sign ($), not by arbitrary numbers.
                 // Search compact corner badges only; the full-image pass above is for product text.
                 int w=source.getWidth(), h=source.getHeight();
-                int cropW=Math.max(1,Math.round(w*0.42f));
-                int cropH=Math.max(1,Math.round(h*0.22f));
+                int cropW=Math.max(1,Math.round(w*0.32f));
+                int cropH=Math.max(1,Math.round(h*0.16f));
                 int[][] priceCorners={
                     {0,Math.max(0,h-cropH)},
                     {Math.max(0,w-cropW),Math.max(0,h-cropH)},
@@ -375,7 +391,7 @@ public final class MainActivity extends Activity {
                 };
                 StringBuilder priceTexts=new StringBuilder();
                 String price="";
-                api.setVariable("tessedit_char_whitelist","$0123456789., ");
+                api.setVariable("tessedit_char_whitelist","$0123456789.,");
                 for(int[] corner:priceCorners) {
                     Bitmap tile=null, enlarged=null, contrast=null;
                     try {
@@ -429,7 +445,7 @@ public final class MainActivity extends Activity {
                             catalog.add(item);
                         }
                         item.put("ocr",finalRecognized);
-                        item.put("priceDetectorVersion",7);
+                        item.put("priceDetectorVersion",8);
                         if(!finalPrice.isEmpty()) item.put("originalPrice",finalPrice);
                         else item.put("originalPrice","");
                         saveCatalog();
@@ -511,7 +527,7 @@ public final class MainActivity extends Activity {
     private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
         // Require the currency marker. OCR is constrained to the marker and amount.
-        Pattern p=Pattern.compile("\\$\\s*([0-9](?:[0-9., ]*[0-9])?)");
+        Pattern p=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
         Matcher m=p.matcher(text);
         while(m.find()) {
             String digits=m.group(1).replaceAll("[^0-9]","");
