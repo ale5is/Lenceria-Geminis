@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
         JSONObject cached=findByOriginal(currentImageUri.toString());
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<3) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<4 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
         else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
@@ -343,6 +343,17 @@ public final class MainActivity extends Activity {
                         api.setImage(input);
                         String text=api.getUTF8Text();
                         if(text!=null&&!text.trim().isEmpty()) zones.append('\n').append(text);
+                        // Second pass: normalize luminance and contrast so colored labels
+                        // with white or dark lettering are not dependent on their hue.
+                        Bitmap contrast=makeOcrContrast(input);
+                        try {
+                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                            api.setImage(contrast);
+                            String enhanced=api.getUTF8Text();
+                            if(enhanced!=null&&!enhanced.trim().isEmpty()) zones.append('\n').append(enhanced);
+                        } finally {
+                            if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
+                        }
                     } finally {
                         if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
                         if(tile!=null&&!tile.isRecycled()) tile.recycle();
@@ -363,7 +374,7 @@ public final class MainActivity extends Activity {
                             catalog.add(item);
                         }
                         item.put("ocr",recognized);
-                        item.put("priceDetectorVersion",3);
+                        item.put("priceDetectorVersion",4);
                         if(!price.isEmpty()) item.put("originalPrice",price);
                         else item.put("originalPrice","");
                         saveCatalog();
@@ -383,6 +394,50 @@ public final class MainActivity extends Activity {
             finally { api.recycle(); if(source!=displayed&&!source.isRecycled()) source.recycle(); }
         });
     }
+    private Bitmap makeOcrContrast(Bitmap input) {
+        int width=input.getWidth(), height=input.getHeight();
+        int count=width*height;
+        int[] pixels=new int[count];
+        input.getPixels(pixels,0,width,0,0,width,height);
+        int[] histogram=new int[256];
+        int[] gray=new int[count];
+        for(int i=0;i<count;i++) {
+            int c=pixels[i];
+            int value=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
+            gray[i]=value;
+            histogram[value]++;
+        }
+        long total=0;
+        for(int i=0;i<256;i++) total+=(long)i*histogram[i];
+        long sum=0;
+        int threshold=127;
+        double best=-1;
+        int backgroundBright=0;
+        for(int i=0;i<256;i++) {
+            backgroundBright+=histogram[i];
+            if(backgroundBright==0) continue;
+            int backgroundDark=count-backgroundBright;
+            if(backgroundDark==0) break;
+            sum+=(long)i*histogram[i];
+            double meanA=sum/(double)backgroundBright;
+            double meanB=(total-sum)/(double)backgroundDark;
+            double variance=(double)backgroundBright*backgroundDark*(meanA-meanB)*(meanA-meanB);
+            if(variance>best) { best=variance; threshold=i; }
+        }
+        boolean brightBackground=0;
+        int below=0;
+        for(int i=0;i<threshold;i++) below+=histogram[i];
+        brightBackground=below<count/2;
+        for(int i=0;i<count;i++) {
+            boolean bright=gray[i]>=threshold;
+            int v=(bright==brightBackground)?255:0;
+            pixels[i]=Color.rgb(v,v,v);
+        }
+        Bitmap output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+        output.setPixels(pixels,0,width,0,0,width,height);
+        return output;
+    }
+
     private String mergeOcrText(String first,String second) {
         java.util.LinkedHashMap<String,String> lines=new java.util.LinkedHashMap<>();
         String combined=(first==null?"":first)+"\n"+(second==null?"":second);
