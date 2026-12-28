@@ -588,7 +588,7 @@ public final class MainActivity extends Activity {
                     bestConfidence=confidence;
                 }
             } while(iterator.next(lineLevel));
-            NameDetection name=detectProductName(lines,bestLine);
+            NameDetection name=detectProductName(lines);
             if(bestLine==null) return new PriceDetection("",null,name.value,name.confidence);
 
             ArrayList<String> tokens=new ArrayList<>();
@@ -651,7 +651,7 @@ public final class MainActivity extends Activity {
     }
 
     // Candidate scoring uses OCR confidence and relative text size; uncertain names stay blank.
-    private NameDetection detectProductName(ArrayList<OcrLine> lines,Rect priceLine) {
+    private NameDetection detectProductName(ArrayList<OcrLine> lines) {
         if(lines==null||lines.isEmpty()) return new NameDetection("",0f);
         ArrayList<Integer> heights=new ArrayList<>();
         for(OcrLine line:lines) if(line.bounds.height()>0) heights.add(line.bounds.height());
@@ -661,10 +661,7 @@ public final class MainActivity extends Activity {
         String best=""; float bestScore=-1f,bestConfidence=0f;
         for(OcrLine line:lines) {
             if(line.confidence<45f||line.bounds==null||line.bounds.isEmpty()) continue;
-            if(priceLine!=null) {
-                Rect overlap=new Rect(line.bounds);
-                if(overlap.intersect(priceLine)&&overlap.height()>=Math.min(line.bounds.height(),priceLine.height())*.45f) continue;
-            }
+            // A title and price can share one OCR line; remove only the amount, not the whole line.
             String candidate=cleanProductNameLine(line.text);
             if(!isPlausibleProductNameLine(candidate)) continue;
             int words=candidate.split("\\s+").length;
@@ -679,7 +676,9 @@ public final class MainActivity extends Activity {
 
     private String cleanProductNameLine(String line) {
         if(line==null) return "";
-        return line.replace('\u00A0',' ').replaceAll("\\s+"," ").trim()
+        String cleaned=line.replace('\u00A0',' ').replaceAll("\\s+"," ").trim();
+        cleaned=CURRENCY_PRICE_PATTERN.matcher(cleaned).replaceAll(" ");
+        return cleaned.replaceAll("\\s+"," ").trim()
             .replaceAll("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$","");
     }
 
