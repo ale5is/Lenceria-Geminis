@@ -174,7 +174,7 @@ public final class MainActivity extends Activity {
     private void showOutputScreen() {
         DocumentFile dir=folder(outputTree);
         editedImages.clear();
-        if(dir!=null&&dir.isDirectory()) collectImages(dir,editedImages);
+        if(dir!=null&&dir.isDirectory()) collectDailyEditedImages(dir,editedImages);
         LinearLayout root=page();
         LinearLayout top=new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL);
         Button back=new Button(this); back.setText("‹ Menú"); back.setOnClickListener(v->showMainMenu()); top.addView(back);
@@ -696,7 +696,7 @@ public final class MainActivity extends Activity {
         DocumentFile dir=folder(outputTree);
         if(dir==null||!dir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
         ArrayList<DocumentFile> files=new ArrayList<>();
-        collectImages(dir,files);
+        collectDailyEditedImages(dir,files);
         if(files.isEmpty()) { toast("La carpeta de editados todavía no tiene imágenes"); return; }
         String[] labels=new String[files.size()];
         boolean[] checked=new boolean[files.size()];
@@ -759,6 +759,24 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private DocumentFile getOrCreateDailyEditedFolder(DocumentFile root) {
+        String day=new SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).format(new Date());
+        String folderName="Imagenes editadas - "+day;
+        DocumentFile daily=root.findFile(folderName);
+        if(daily!=null&&daily.isDirectory()) return daily;
+        if(daily!=null) throw new IllegalStateException("Ya existe un archivo con el nombre de la carpeta diaria");
+        daily=root.createDirectory(folderName);
+        if(daily==null||!daily.isDirectory()) throw new IllegalStateException("No se pudo crear la carpeta "+folderName);
+        return daily;
+    }
+
+    // La galería y el uso compartido sólo incluyen carpetas diarias creadas por PriceEditor.
+    private void collectDailyEditedImages(DocumentFile root,ArrayList<DocumentFile> result) {
+        for(DocumentFile child:root.listFiles()) {
+            if(child.isDirectory()&&child.getName()!=null&&child.getName().startsWith("Imagenes editadas - "))
+                collectImages(child,result);
+        }
+    }
     private void saveEditedPrice(String value,String original) {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
         DocumentFile outDir=folder(outputTree);
@@ -767,8 +785,9 @@ public final class MainActivity extends Activity {
             int version=1; JSONObject old=findByOriginal(currentImageUri.toString());
             if(old!=null) version=old.optInt("version",0)+1;
             String base=currentName.replaceAll("\\.[^.]+$","");
+            DocumentFile dailyDir=getOrCreateDailyEditedFolder(outDir);
             String filename=base+"_editado_"+String.format(Locale.ROOT,"%03d",version)+".png";
-            DocumentFile file=outDir.createFile("image/png",filename);
+            DocumentFile file=dailyDir.createFile("image/png",filename);
             if(file==null) throw new IllegalStateException("No se pudo crear archivo en carpeta de editados");
             Bitmap rendered=editor.renderExport(value);
             OutputStream stream=getContentResolver().openOutputStream(file.getUri(),"w");
