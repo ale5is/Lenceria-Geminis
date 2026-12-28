@@ -47,7 +47,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
     private static final int OCR_ANALYSIS_VERSION=13;
-    private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:AR\\$|ARS|\\$)\\s*[0-9]{1,3}(?![\\p{L}\\d])");
+    private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?[0-9]{1,3}(?![\\p{L}\\d])");
     private Uri sourceTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
@@ -627,13 +627,15 @@ public final class MainActivity extends Activity {
                     if(digits.length()<4&&!currency&&!priceContext) continue;
                     lineMatches.add(digits);
                 }
+                ArrayList<Rect> usedLineBounds=new ArrayList<>();
                 for(String digits:lineMatches) {
-                    Rect amount=findPriceWordBounds(words,line.bounds,digits);
+                    Rect amount=findPriceWordBounds(words,line.bounds,digits,usedLineBounds);
                     if(amount==null&&lineMatches.size()==1) {
                         String residual=PRICE_CANDIDATE_PATTERN.matcher(line.text).replaceAll(" ").replaceAll("[^\\p{L}]","").trim();
                         if(residual.isEmpty()) amount=new Rect(line.bounds);
                     }
                     if(amount==null) { candidates.add(new PriceCandidate(digits,null,line.confidence)); continue; }
+                    usedLineBounds.add(new Rect(amount));
                     Rect padded=expandPriceBounds(amount,imageWidth,imageHeight);
                     float[] normalized={padded.left/(float)imageWidth,padded.top/(float)imageHeight,
                         padded.right/(float)imageWidth,padded.bottom/(float)imageHeight};
@@ -658,7 +660,7 @@ public final class MainActivity extends Activity {
         } finally { if(iterator!=null) iterator.delete(); }
     }
 
-    private Rect findPriceWordBounds(ArrayList<OcrWord> words,Rect lineBounds,String targetDigits) {
+    private Rect findPriceWordBounds(ArrayList<OcrWord> words,Rect lineBounds,String targetDigits,ArrayList<Rect> usedBounds) {
         ArrayList<OcrWord> inLine=new ArrayList<>();
         for(OcrWord word:words) if(lineBounds.contains(word.bounds.centerX(),word.bounds.centerY())) inLine.add(word);
         java.util.Collections.sort(inLine,(a,b)->Integer.compare(a.bounds.left,b.bounds.left));
@@ -671,6 +673,9 @@ public final class MainActivity extends Activity {
                 joined+=part;
                 if(bounds==null) bounds=new Rect(inLine.get(end).bounds); else bounds.union(inLine.get(end).bounds);
                 if(joined.equals(targetDigits)) {
+                    boolean alreadyUsed=false;
+                    for(Rect used:usedBounds) if(Rect.intersects(used,bounds)){alreadyUsed=true;break;}
+                    if(alreadyUsed) break;
                     if(start>0) {
                         OcrWord prefix=inLine.get(start-1);
                         String marker=prefix.text.toUpperCase(Locale.ROOT);
@@ -721,8 +726,18 @@ public final class MainActivity extends Activity {
     private String cleanProductNameLine(String line) {
         if(line==null) return "";
         String cleaned=line.replace('\u00A0',' ').replaceAll("\\s+"," ").trim();
-        cleaned=PRICE_CANDIDATE_PATTERN.matcher(cleaned).replaceAll(" ");
-        return cleaned.replaceAll("\\s+"," ").trim()
+        Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(cleaned);
+        StringBuffer filtered=new StringBuffer();
+        String lower=cleaned.toLowerCase(Locale.ROOT);
+        boolean priceContext=lower.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\\\$).*");
+        while(matcher.find()) {
+            String raw=matcher.group(); String digits=digitsOnly(raw);
+            boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
+            if(currency||digits.length()>=4||priceContext) matcher.appendReplacement(filtered," ");
+            else matcher.appendReplacement(filtered,Matcher.quoteReplacement(raw));
+        }
+        matcher.appendTail(filtered);
+        return filtered.toString().replaceAll("\\s+"," ").trim()
             .replaceAll("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$","");
     }
 
