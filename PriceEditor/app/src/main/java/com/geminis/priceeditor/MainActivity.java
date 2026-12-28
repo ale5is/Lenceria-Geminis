@@ -292,9 +292,10 @@ public final class MainActivity extends Activity {
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
         final float scale=max>1400?1400f/max:1f;
-        final Bitmap source=Bitmap.createScaledBitmap(displayed,
-            Math.max(1,Math.round(displayed.getWidth()*scale)),
-            Math.max(1,Math.round(displayed.getHeight()*scale)),true);
+        final Bitmap source=scale<1f
+            ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
+                Math.max(1,Math.round(displayed.getHeight()*scale)),true)
+            : displayed.copy(Bitmap.Config.ARGB_8888,false);
         toast("OCR local en ejecución…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=new TessBaseAPI();
