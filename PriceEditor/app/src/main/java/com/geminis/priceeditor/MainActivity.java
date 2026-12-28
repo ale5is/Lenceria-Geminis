@@ -301,6 +301,7 @@ public final class MainActivity extends Activity {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
         final Uri uri=currentImageUri;
         final String name=currentName;
+        synchronized(ocrQueued) { if(ocrQueued.contains(uri.toString())) { updateOcrStatus("Análisis en cola; se procesará automáticamente…"); return; } }
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
         final float scale=max>1800?1800f/max:1f;
@@ -322,6 +323,7 @@ public final class MainActivity extends Activity {
             JSONObject cached=findByOriginal(uri.toString());
             if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=7
                 &&!cached.optString("originalPrice","").isEmpty()) continue;
+            synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
             ocrExecutor.execute(()->{
                 Bitmap bitmap=null;
                 try {
@@ -338,6 +340,7 @@ public final class MainActivity extends Activity {
                     android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
                 } finally {
                     if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
+                    synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
                 }
             });
         }
