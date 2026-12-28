@@ -2,13 +2,24 @@
 
 Aplicación Android independiente para editar precios visibles en imágenes de productos de lencería.
 
-## Compatibilidad
-- Android 5.1 / API 22 o superior; objetivo inicial ARMv7.
-- Operación local: no se declara permiso `INTERNET`.
-- El original de cada imagen deberá conservarse sin modificaciones; las ediciones se exportarán como una copia.
+## Compatibilidad y privacidad
+- Android 5.1 / API 22 o superior; APK ARMv7 (armeabi-v7a).
+- Operación local: el manifest no declara permiso INTERNET.
+- OCR español e inglés con Tesseract4Android y modelos incluidos en el APK.
+- Los originales se leen sin modificarlos. Las imágenes editadas se escriben en una carpeta de destino elegida por el usuario.
 
-## Estado honesto
-Incluye importación y edición básica de imágenes, exportación PNG y OCR local con Tesseract4Android (modelos español e inglés empaquetados en el APK por GitHub Actions). El OCR es independiente de la clasificación y no sube imágenes. Todavía no incluye un clasificador visual entrenado. No se asignarán categorías por nombre, OCR ni metadatos: la futura clasificación recibirá exclusivamente píxeles RGB y devolverá «Por revisar» si la confianza es insuficiente. No se incorporará un modelo genérico como si reconociera de forma fiable las subcategorías de lencería.
+## Funciones implementadas
+- Selección persistente de una carpeta de originales y otra carpeta separada de editados.
+- Recorrido de subcarpetas para encontrar imágenes.
+- Previsualización de imagen y edición del precio mediante superposición; se pueden guardar nuevas versiones sin reemplazar el original ni la edición anterior.
+- El diálogo de edición muestra el precio original sugerido por OCR y el último precio guardado para facilitar nuevas correcciones.
+- Catálogo local persistente con tipo, número, nombre de archivo, precio original, precio actual y texto OCR.
+- Asignación manual del tipo para ordenar el catálogo mientras se prepara el clasificador visual.
+- Búsqueda y comparación lado a lado de imagen original e imagen editada.
+- Exportación de planilla compatible con Excel (.xls, SpreadsheetML), ordenada por tipo y número.
+
+## Pendiente
+La categoría automática especializada aún no está implementada: la asignación de tipo es manual y no se presenta como clasificación por IA. El clasificador futuro deberá usar exclusivamente píxeles RGB y devolver «Por revisar» cuando no tenga confianza suficiente. La detección de precio por OCR es una sugerencia para confirmar, no una extracción infalible. Falta validar el flujo en un dispositivo físico Android 5.1/ARMv7 y probar cargas grandes en memoria limitada.
 
 ## Compilación
-El workflow `PriceEditor Android` compila `PriceEditor/app` con GitHub Actions. El APK de debug se publica como artefacto sólo si Gradle termina correctamente.
+El workflow PriceEditor Android compila PriceEditor/app con GitHub Actions. El APK de debug se publica como artefacto sólo si Gradle termina correctamente.
