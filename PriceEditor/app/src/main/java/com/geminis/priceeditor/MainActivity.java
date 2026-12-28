@@ -729,7 +729,7 @@ public final class MainActivity extends Activity {
         Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(cleaned);
         StringBuffer filtered=new StringBuffer();
         String lower=cleaned.toLowerCase(Locale.ROOT);
-        boolean priceContext=lower.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\\\$).*");
+        boolean priceContext=lower.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\$).*");
         while(matcher.find()) {
             String raw=matcher.group(); String digits=digitsOnly(raw);
             boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
