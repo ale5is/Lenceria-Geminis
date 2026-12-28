@@ -10,10 +10,15 @@ android {
         targetSdk 28
         versionCode 1
         versionName '0.1.0'
+        ndk { abiFilters 'armeabi-v7a' }
     }
 
-    defaultConfig {\n        ndk { abiFilters 'armeabi-v7a' }\n    }\n\n    compileOptions {
+    compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
         targetCompatibility JavaVersion.VERSION_1_8
     }
+}
+
+dependencies {
+    implementation 'cz.adaptech.tesseract4android:tesseract4android:4.9.0'
 }
