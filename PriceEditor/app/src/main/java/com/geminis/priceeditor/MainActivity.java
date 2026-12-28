@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
         addButton(root,"Asignar tipo de lencería",v->chooseType());
         addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
         addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
+        addButton(root,"Compartir imagen editada (WhatsApp y otras apps)",v->shareEditedImage());
         addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
         addButton(root,"Exportar planilla Excel (.xls)",v->exportSheet());
         setContentView(root);
@@ -268,6 +269,25 @@ public final class MainActivity extends Activity {
             field.setSelection(field.getText().length());
         } catch(Exception e) { toast("No se pudo calcular el nuevo precio"); }
     }
+    private void shareEditedImage() {
+        if(currentImageUri==null) { toast("Primero abrí un artículo"); return; }
+        JSONObject item=findByOriginal(currentImageUri.toString());
+        String edited=item==null?"":item.optString("editedUri","");
+        if(edited.isEmpty()) { toast("Primero guardá una edición del precio"); return; }
+        Uri uri=Uri.parse(edited);
+        try {
+            // La URI del documento editado se comparte con permiso temporal de lectura.
+            Intent send=new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            send.putExtra(Intent.EXTRA_STREAM,uri);
+            send.setClipData(android.content.ClipData.newUri(getContentResolver(),"Imagen editada",uri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send,"Compartir imagen editada"));
+        } catch(Exception e) {
+            toast("No se pudo abrir el menú para compartir: "+e.getMessage());
+        }
+    }
+
     private void saveEditedPrice(String value,String original) {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
         DocumentFile outDir=folder(outputTree);
