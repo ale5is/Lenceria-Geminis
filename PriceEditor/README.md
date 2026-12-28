@@ -6,7 +6,15 @@ Aplicación Android independiente para editar precios visibles en imágenes de p
 - Android 5.1 / API 22 o superior; APK ARMv7 (armeabi-v7a).
 - Operación local: el manifest no declara permiso INTERNET.
 - OCR español e inglés con Tesseract4Android y modelos incluidos en el APK. Cada imagen se analiza una sola vez; el resultado negativo también se guarda para no repetir OCR inútilmente. El análisis por lotes usa un único motor Tesseract por grupo y trabaja en segundo plano con imágenes reducidas a un máximo de 1600 px para limitar RAM y CPU.
-- Reconocimiento local del precio y almacenamiento del texto OCR completo para consultar los demás datos visibles; el precio detectado se puede corregir antes de editar.
+- Reconocimiento local del precio únicamente cuando el mismo recuadro OCR del borde inferior contiene el símbolo `# PriceEditor
+
+Aplicación Android independiente para editar precios visibles en imágenes de productos de lencería.
+
+## Compatibilidad y privacidad
+- Android 5.1 / API 22 o superior; APK ARMv7 (armeabi-v7a).
+- Operación local: el manifest no declara permiso INTERNET.
+- OCR español e inglés con Tesseract4Android y modelos incluidos en el APK. Cada imagen se analiza una sola vez; el resultado negativo también se guarda para no repetir OCR inútilmente. El análisis por lotes usa un único motor Tesseract por grupo y trabaja en segundo plano con imágenes reducidas a un máximo de 1600 px para limitar RAM y CPU.
+ seguido inmediatamente por sus dígitos. No se aceptan números aislados, talles ni códigos como precios. Se recorren todos los recuadros y candidatos, sin detenerse ante el primer número; si no aparece el símbolo, el análisis queda pendiente para reintentarse al volver a abrir la imagen. El texto OCR completo se conserva para el catálogo.
 - Los originales se leen sin modificarlos. Al confirmar cada edición, se guarda inmediatamente dentro de la carpeta de origen `Imagenes editadas - AAAA-MM-DD`; no hay que esperar al final del recorrido. El archivo se escribe primero como temporal y se confirma al terminar, y el catálogo local se sincroniza para reducir pérdidas ante cierres inesperados. Sólo se guardan los productos editados.
 
 ## Funciones implementadas
