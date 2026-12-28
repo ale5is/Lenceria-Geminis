@@ -170,7 +170,7 @@ public final class MainActivity extends Activity {
             editor.setDetectedPriceBox((float)cached.optDouble("priceBoxLeft",0), (float)cached.optDouble("priceBoxTop",0),
                 (float)cached.optDouble("priceBoxRight",0), (float)cached.optDouble("priceBoxBottom",0));
         } else editor.clearDetectedPriceBox();
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<10||!cached.optBoolean("priceBoxDetected",false)) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<11||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
         else updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
     }
 
@@ -361,48 +361,29 @@ public final class MainActivity extends Activity {
         });
     }
 
-    // One serial worker handles current and upcoming images, keeping RAM bounded.
-    // Process strictly in folder order, ten images per batch. Only one OCR worker is active.
-    // Strict folder order. Work is divided into internal groups of ten; progress is not shown.
-    // A photo is not skipped until a currency price is actually recognized.
+    // A single serial worker scans each image at most once; failed price matches are cached too.
     private void enqueueFolderPreanalysis(final int firstIndex) {
         if(firstIndex>=sourceImages.size()) return;
         final int batchEnd=Math.min(sourceImages.size(),firstIndex+10);
         ocrExecutor.execute(()->{
-            for(int i=firstIndex;i<batchEnd;i++) {
+            for(int i=firstIndex;i<batchEnd&&!isFinishing();i++) {
                 DocumentFile file=sourceImages.get(i);
                 Uri uri=file.getUri();
                 String name=file.getName()==null?"articulo":file.getName();
                 JSONObject cached=findByOriginal(uri.toString());
-                if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=10&&cached.optBoolean("priceBoxDetected",false)
-                    &&!cached.optString("originalPrice","").isEmpty()) continue;
+                if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=11
+                    &&cached.optBoolean("priceAnalysisDone",false)) continue;
                 synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
+                Bitmap bitmap=null;
                 try {
-                    int attempt=0;
-                    boolean found=false;
-                    while(!found&&!isFinishing()) {
-                        Bitmap bitmap=null;
-                        try {
-                            bitmap=decode(uri);
-                            if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
-                            int max=Math.max(bitmap.getWidth(),bitmap.getHeight());
-                            float scale=max>1800?1800f/max:1f;
-                            Bitmap input=scale<1f
-                                ? Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(bitmap.getWidth()*scale)),
-                                    Math.max(1,Math.round(bitmap.getHeight()*scale)),true)
-                                : bitmap.copy(Bitmap.Config.ARGB_8888,false);
-                            found=performOfflineOcr(uri,name,input,attempt++);
-                        } catch(Exception e) {
-                            android.util.Log.w("PriceEditorOCR","Reintento "+attempt+" para "+name,e);
-                        } finally {
-                            if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
-                        }
-                        if(!found) {
-                            try { Thread.sleep(Math.min(5000,700L+attempt*300L)); }
-                            catch(InterruptedException e) { Thread.currentThread().interrupt(); break; }
-                        }
-                    }
+                    bitmap=decodePreview(uri,1600);
+                    if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
+                    performOfflineOcr(uri,name,bitmap);
+                    bitmap=null;
+                } catch(Exception e) {
+                    android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
                 } finally {
+                    if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
                     synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
                 }
             }
@@ -410,171 +391,170 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private boolean performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source,final int attempt) {
+    private static final class PriceDetection {
+        final String price;
+        final float[] bounds;
+        PriceDetection(String value,float[] rect){price=value;bounds=rect;}
+    }
+
+    private boolean performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source) {
         TessBaseAPI api=new TessBaseAPI();
         try {
             File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
-                if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
-                copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
-                copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
-                if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
-                api.setVariable("preserve_interword_spaces","1");
+            if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
+            copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
+            copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
+            if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
+            api.setVariable("preserve_interword_spaces","1");
+            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+            api.setImage(source);
 
-                // Product description OCR: one pass over the full image.
-                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
-                api.setImage(source);
-                String recognized=api.getUTF8Text();
-                if(recognized==null) recognized="";
-
-                // Price recognition is driven by the currency sign ($), not by arbitrary numbers.
-                // Search compact corner badges only; the full-image pass above is for product text.
-                int w=source.getWidth(), h=source.getHeight();
-                int cropW=Math.max(1,Math.round(w*((attempt%3)==0?0.32f:(attempt%3)==1?0.42f:0.52f)));
-                int cropH=Math.max(1,Math.round(h*((attempt%3)==0?0.16f:(attempt%3)==1?0.22f:0.28f)));
-                int[][] priceCorners={
-                    {0,Math.max(0,h-cropH)},
-                    {Math.max(0,w-cropW),Math.max(0,h-cropH)},
-                    {0,0},
-                    {Math.max(0,w-cropW),0}
-                };
-                StringBuilder priceTexts=new StringBuilder();
-                String price="";
-                float[] priceBox=null;
-                api.setVariable("tessedit_char_whitelist","$0123456789.,");
-                for(int[] corner:priceCorners) {
-                    Bitmap tile=null, enlarged=null, contrast=null;
-                    try {
-                        tile=Bitmap.createBitmap(source,corner[0],corner[1],
-                            Math.min(cropW,w-corner[0]),Math.min(cropH,h-corner[1]));
-                        float factor=Math.min(3.0f,1200f/Math.max(tile.getWidth(),tile.getHeight()));
-                        if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
-                            Math.max(1,Math.round(tile.getWidth()*factor)),
-                            Math.max(1,Math.round(tile.getHeight()*factor)),true);
-                        Bitmap input=enlarged==null?tile:enlarged;
-
-                        // First pass keeps the original label colors.
-                        api.setPageSegMode((attempt%3)==0?TessBaseAPI.PageSegMode.PSM_SINGLE_LINE:
-                            (attempt%3)==1?TessBaseAPI.PageSegMode.PSM_SINGLE_WORD:TessBaseAPI.PageSegMode.PSM_AUTO);
-                        api.setImage(input);
-                        String raw=api.getUTF8Text();
-                        if(raw!=null&&!raw.trim().isEmpty()) priceTexts.append('\n').append(raw);
-                        price=guessCurrencyPrice(raw);
-                        if(!price.isEmpty()) priceBox=findPriceBounds(api,price,input,corner[0],corner[1],input.getWidth()/(float)tile.getWidth(),w,h);
-                        if(price.isEmpty()) {
-                            // Second pass normalizes contrast only inside this small candidate crop.
-                            contrast=makeOcrContrast(input);
-                            api.setPageSegMode((attempt%2)==0?TessBaseAPI.PageSegMode.PSM_SINGLE_LINE:TessBaseAPI.PageSegMode.PSM_AUTO);
-                            api.setImage(contrast);
-                            String enhanced=api.getUTF8Text();
-                            if(enhanced!=null&&!enhanced.trim().isEmpty()) priceTexts.append('\n').append(enhanced);
-                            price=guessCurrencyPrice(enhanced);
-                            if(!price.isEmpty()) priceBox=findPriceBounds(api,price,contrast,corner[0],corner[1],contrast.getWidth()/(float)tile.getWidth(),w,h);
-                        }
-                        if(!price.isEmpty()&&priceBox==null) price="";
-                    } finally {
-                        if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
-                        if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
-                        if(tile!=null&&!tile.isRecycled()) tile.recycle();
+            // One OCR recognition supplies both catalog text and the price word coordinates.
+            String recognized=api.getUTF8Text();
+            if(recognized==null) recognized="";
+            PriceDetection detection=detectPriceOnPage(api,source.getWidth(),source.getHeight());
+            final String finalRecognized=recognized;
+            final String finalPrice=detection.price;
+            final float[] finalPriceBox=detection.bounds;
+            runOnUiThread(()->{
+                JSONObject item=findByOriginal(ocrUri.toString());
+                try {
+                    if(item==null) {
+                        item=new JSONObject();
+                        item.put("id",System.currentTimeMillis());
+                        item.put("number",nextNumber());
+                        item.put("name",ocrName);
+                        item.put("originalUri",ocrUri.toString());
+                        item.put("type","Por revisar");
+                        catalog.add(item);
                     }
-                    if(!price.isEmpty()) break;
+                    item.put("ocr",finalRecognized);
+                    item.put("priceDetectorVersion",11);
+                    item.put("priceAnalysisDone",true);
+                    item.put("priceAnalysisError",false);
+                    if(!finalPrice.isEmpty()&&finalPriceBox!=null) {
+                        item.put("originalPrice",finalPrice);
+                        item.put("priceBoxDetected",true);
+                        item.put("priceBoxLeft",finalPriceBox[0]);
+                        item.put("priceBoxTop",finalPriceBox[1]);
+                        item.put("priceBoxRight",finalPriceBox[2]);
+                        item.put("priceBoxBottom",finalPriceBox[3]);
+                    } else {
+                        item.put("originalPrice","");
+                        item.put("priceBoxDetected",false);
+                    }
+                    saveCatalog();
+                } catch(Exception e) {
+                    android.util.Log.e("PriceEditorOCR","No se pudo guardar el resultado OCR",e);
                 }
-                api.setVariable("tessedit_char_whitelist","");
-                // If no currency marker was recognized, do not guess from product codes,
-                // sizes or other numbers in the product description.
-                // Retain price-label OCR text in the catalog alongside product text.
-                recognized=mergeOcrText(recognized,priceTexts.toString());
-                final String finalRecognized=recognized;
-                final String finalPrice=price;
-                final float[] finalPriceBox=priceBox;
-                runOnUiThread(()->{
-                    JSONObject item=findByOriginal(ocrUri.toString());
-                    try {
-                        if(item==null) {
-                            item=new JSONObject();
-                            item.put("id",System.currentTimeMillis());
-                            item.put("number",nextNumber());
-                            item.put("name",ocrName);
-                            item.put("originalUri",ocrUri.toString());
-                            item.put("type","Por revisar");
-                            catalog.add(item);
-                        }
-                        item.put("ocr",finalRecognized);
-                        item.put("priceDetectorVersion",10);
-                        if(!finalPrice.isEmpty()&&finalPriceBox!=null) {
-                            item.put("originalPrice",finalPrice); item.put("priceBoxDetected",true);
-                            item.put("priceBoxLeft",finalPriceBox[0]); item.put("priceBoxTop",finalPriceBox[1]);
-                            item.put("priceBoxRight",finalPriceBox[2]); item.put("priceBoxBottom",finalPriceBox[3]);
-                        } else { item.put("originalPrice",""); item.put("priceBoxDetected",false); }
-                        saveCatalog();
-                    } catch(Exception ignored) {}
-                    updateScannedStatus();
-                    if(ocrUri.equals(currentImageUri)) {
-                        currentOcr=finalRecognized;
-                        JSONObject saved=findByOriginal(ocrUri.toString());
-                        detectedOldPrice=saved==null?finalPrice:saved.optString("originalPrice",finalPrice);
-                        if(finalPriceBox!=null) editor.setDetectedPriceBox(finalPriceBox[0],finalPriceBox[1],finalPriceBox[2],finalPriceBox[3]);
-                        else editor.clearDetectedPriceBox();
-                        if(!detectedOldPrice.isEmpty()&&finalPriceBox!=null) updateOcrStatus("Precio localizado · $"+detectedOldPrice);
-                        else updateOcrStatus("No se pudo ubicar el precio con precisión. No se habilitó el tapado automático.");
-                    }
-                });
-            return !finalPrice.isEmpty();
+                updateScannedStatus();
+                if(ocrUri.equals(currentImageUri)) {
+                    currentOcr=finalRecognized;
+                    detectedOldPrice=finalPrice;
+                    if(finalPriceBox!=null)
+                        editor.setDetectedPriceBox(finalPriceBox[0],finalPriceBox[1],finalPriceBox[2],finalPriceBox[3]);
+                    else editor.clearDetectedPriceBox();
+                    if(!finalPrice.isEmpty()&&finalPriceBox!=null)
+                        updateOcrStatus("Precio localizado · $"+finalPrice);
+                    else updateOcrStatus("Imagen analizada. No se encontró un precio confiable para cubrir.");
+                }
+            });
+            return true;
         } catch(Exception e) {
             android.util.Log.w("PriceEditorOCR","OCR error",e);
+            runOnUiThread(()->{
+                if(ocrUri.equals(currentImageUri))
+                    updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente.");
+            });
             return false;
-        } finally { api.recycle(); if(source!=null&&!source.isRecycled()) source.recycle(); }
+        } finally {
+            api.recycle();
+            if(source!=null&&!source.isRecycled()) source.recycle();
+        }
     }
 
-
-    // Obtiene el rectángulo del importe reconocido y lo convierte a coordenadas normalizadas.
-    private float[] findPriceBounds(TessBaseAPI api,String expectedPrice,Bitmap input,
-                                    int cropX,int cropY,float scale,int fullWidth,int fullHeight) {
+    // Uses Tesseract's own line and word boxes from the same full-image recognition.
+    private PriceDetection detectPriceOnPage(TessBaseAPI api,int imageWidth,int imageHeight) {
         ResultIterator iterator=null;
-        Rect amount=null, currency=null;
-        float bestConfidence=24f;
+        String bestPrice="";
+        Rect bestLine=null;
+        float bestConfidence=0f;
         try {
             iterator=api.getResultIterator();
-            if(iterator==null) return null;
-            final int level=TessBaseAPI.PageIteratorLevel.RIL_WORD;
+            if(iterator==null) return new PriceDetection("",null);
+            final int lineLevel=TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
             iterator.begin();
             do {
-                String word=iterator.getUTF8Text(level);
-                Rect bounds=iterator.getBoundingRect(level);
-                float confidence=iterator.confidence(level);
+                String line=iterator.getUTF8Text(lineLevel);
+                Rect bounds=iterator.getBoundingRect(lineLevel);
+                if(line==null||bounds==null||bounds.isEmpty()) continue;
+                String candidate=guessCurrencyPrice(line);
+                float confidence=iterator.confidence(lineLevel);
+                if(!candidate.isEmpty()&&confidence>bestConfidence) {
+                    bestPrice=candidate;
+                    bestLine=new Rect(bounds);
+                    bestConfidence=confidence;
+                }
+            } while(iterator.next(lineLevel));
+            if(bestLine==null) return new PriceDetection("",null);
+
+            ArrayList<String> tokens=new ArrayList<>();
+            ArrayList<Rect> tokenBounds=new ArrayList<>();
+            Rect currency=null;
+            final int wordLevel=TessBaseAPI.PageIteratorLevel.RIL_WORD;
+            iterator.begin();
+            do {
+                String word=iterator.getUTF8Text(wordLevel);
+                Rect bounds=iterator.getBoundingRect(wordLevel);
                 if(word==null||bounds==null||bounds.isEmpty()) continue;
-                String token=digitsOnly(word);
-                if(!token.isEmpty()&&token.equals(expectedPrice)&&confidence>bestConfidence) {
-                    amount=new Rect(bounds); bestConfidence=confidence;
+                if(!bestLine.contains(bounds.centerX(),bounds.centerY())) continue;
+                if(word.trim().equals("$")) {
+                    currency=new Rect(bounds);
+                } else if(!digitsOnly(word).isEmpty()) {
+                    tokens.add(digitsOnly(word));
+                    tokenBounds.add(new Rect(bounds));
                 }
-            } while(iterator.next(level));
-            if(amount==null) return null;
-            iterator.begin();
-            do {
-                String word=iterator.getUTF8Text(level);
-                Rect bounds=iterator.getBoundingRect(level);
-                if(word==null||bounds==null||bounds.isEmpty()||!word.trim().equals("$")) continue;
-                int overlap=Math.min(amount.bottom,bounds.bottom)-Math.max(amount.top,bounds.top);
-                int gap=amount.left-bounds.right;
-                if(overlap>Math.min(amount.height(),bounds.height())*0.45f
-                    &&gap>=-Math.max(2,amount.height()/3)&&gap<=amount.height()*1.8f) {
-                    currency=new Rect(bounds); break;
+            } while(iterator.next(wordLevel));
+
+            Rect amount=null;
+            for(int i=0;i<tokens.size()&&amount==null;i++) {
+                String joined="";
+                Rect sequence=null;
+                for(int j=i;j<tokens.size()&&j<i+4;j++) {
+                    joined+=tokens.get(j);
+                    if(sequence==null) sequence=new Rect(tokenBounds.get(j));
+                    else sequence.union(tokenBounds.get(j));
+                    if(joined.equals(bestPrice)) { amount=new Rect(sequence); break; }
+                    if(!bestPrice.startsWith(joined)) break;
                 }
-            } while(iterator.next(level));
+            }
+            if(amount==null) {
+                // Only fall back to the whole OCR line when it is compact enough to be a price label.
+                if(bestLine.width()>imageWidth*0.48f) return new PriceDetection("",null);
+                amount=new Rect(bestLine);
+            }
+            Rect union=new Rect(amount);
+            if(currency!=null) {
+                int overlap=Math.min(amount.bottom,currency.bottom)-Math.max(amount.top,currency.top);
+                int gap=amount.left-currency.right;
+                if(overlap>Math.min(amount.height(),currency.height())*0.35f
+                    &&gap>=-Math.max(2,amount.height()/3)&&gap<=amount.height()*1.8f)
+                    union.union(currency);
+            }
+            float padY=Math.max(2f,union.height()*0.18f);
+            float padX=Math.max(2f,union.height()*(currency==null?0.38f:0.16f));
+            float left=Math.max(0f,union.left-padX);
+            float top=Math.max(0f,union.top-padY);
+            float right=Math.min(imageWidth,union.right+padX);
+            float bottom=Math.min(imageHeight,union.bottom+padY);
+            if(right<=left||bottom<=top) return new PriceDetection("",null);
+            return new PriceDetection(bestPrice,new float[]{left/imageWidth,top/imageHeight,right/imageWidth,bottom/imageHeight});
         } catch(Exception e) {
-            android.util.Log.w("PriceEditorOCR","No se pudo recuperar el rectángulo del precio",e);
-            return null;
-        } finally { if(iterator!=null) iterator.delete(); }
-        Rect union=new Rect(amount);
-        if(currency!=null) union.union(currency);
-        float padY=Math.max(2f,union.height()*0.20f);
-        float padX=Math.max(2f,union.height()*(currency==null?0.55f:0.28f));
-        float divisor=Math.max(0.01f,scale);
-        float left=Math.max(0f,cropX+(union.left-padX)/divisor);
-        float top=Math.max(0f,cropY+(union.top-padY)/divisor);
-        float right=Math.min(fullWidth,cropX+(union.right+padX)/divisor);
-        float bottom=Math.min(fullHeight,cropY+(union.bottom+padY)/divisor);
-        if(right<=left||bottom<=top) return null;
-        return new float[]{left/fullWidth,top/fullHeight,right/fullWidth,bottom/fullHeight};
+            android.util.Log.w("PriceEditorOCR","No se pudieron leer las coordenadas del precio",e);
+            return new PriceDetection("",null);
+        } finally {
+            if(iterator!=null) iterator.delete();
+        }
     }
 
     private Bitmap makeOcrContrast(Bitmap input) {
