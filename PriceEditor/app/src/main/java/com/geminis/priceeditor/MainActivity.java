@@ -336,7 +336,8 @@ public final class MainActivity extends Activity {
                 synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) { completed=i+1; continue; } }
                 Bitmap bitmap=null;
                 try {
-                    runOnUiThread(()->updateOcrStatus("Analizando imagen "+(i+1)+" de "+sourceImages.size()+" · lote "+(firstIndex/10+1)+"…"));
+                    final int position=i+1;
+                    runOnUiThread(()->updateOcrStatus("Analizando imagen "+position+" de "+sourceImages.size()+" · lote "+(firstIndex/10+1)+"…"));
                     bitmap=decode(uri);
                     if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
                     int max=Math.max(bitmap.getWidth(),bitmap.getHeight());
