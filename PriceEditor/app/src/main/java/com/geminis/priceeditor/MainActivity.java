@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
         JSONObject cached=findByOriginal(currentImageUri.toString());
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<5 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<6 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
         else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
@@ -305,7 +305,7 @@ public final class MainActivity extends Activity {
             ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
-        updateOcrStatus("Analizando imagen completa y zonas de posibles etiquetas de precio…");
+        updateOcrStatus("Leyendo datos y buscando la etiqueta de precio en los bordes…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=new TessBaseAPI();
             try {
@@ -315,99 +315,75 @@ public final class MainActivity extends Activity {
                 copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
                 if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
                 api.setVariable("preserve_interword_spaces","1");
+
+                // Product description OCR: one pass over the full image.
                 api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
                 api.setImage(source);
-                String sparse=api.getUTF8Text();
-                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-                api.setImage(source);
-                String block=api.getUTF8Text();
+                String recognized=api.getUTF8Text();
+                if(recognized==null) recognized="";
 
-                // Price labels may sit in any corner and use any background color.
-                // OCR overlapping corner zones without relying on color or fixed coordinates.
-                StringBuilder zones=new StringBuilder();
+                // Price OCR is deliberately localized: the supplied examples place
+                // the price badge flush to the lower-left or lower-right edge.
+                // Scan two overlapping bottom-edge crops, not the whole photograph.
                 int w=source.getWidth(), h=source.getHeight();
-                int cw=Math.max(1,Math.round(w*0.48f)), ch=Math.max(1,Math.round(h*0.44f));
-                int[][] origins={{0,0},{Math.max(0,w-cw),0},{0,Math.max(0,h-ch)},
-                    {Math.max(0,w-cw),Math.max(0,h-ch)}};
-                for(int[] origin:origins) {
+                int stripH=Math.max(1,Math.round(h*0.24f));
+                int cropW=Math.max(1,Math.round(w*0.60f));
+                int bottom=h-stripH;
+                int[][] bottomCrops={{0,bottom},{Math.max(0,w-cropW),bottom}};
+                StringBuilder priceTexts=new StringBuilder();
+                String price="";
+                for(int[] crop:bottomCrops) {
                     Bitmap tile=null, enlarged=null;
                     try {
-                        tile=Bitmap.createBitmap(source,origin[0],origin[1],
-                            Math.min(cw,w-origin[0]),Math.min(ch,h-origin[1]));
-                        float tileScale=Math.min(2.0f,1100f/Math.max(tile.getWidth(),tile.getHeight()));
-                        if(tileScale>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
-                            Math.max(1,Math.round(tile.getWidth()*tileScale)),
-                            Math.max(1,Math.round(tile.getHeight()*tileScale)),true);
+                        tile=Bitmap.createBitmap(source,crop[0],crop[1],
+                            Math.min(cropW,w-crop[0]),stripH);
+                        float factor=Math.min(3.0f,1500f/Math.max(tile.getWidth(),tile.getHeight()));
+                        if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
+                            Math.max(1,Math.round(tile.getWidth()*factor)),
+                            Math.max(1,Math.round(tile.getHeight()*factor)),true);
                         Bitmap input=enlarged==null?tile:enlarged;
                         api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
                         api.setImage(input);
                         String text=api.getUTF8Text();
-                        if(text!=null&&!text.trim().isEmpty()) zones.append('\n').append(text);
-                        // Second pass: normalize luminance and contrast so colored labels
-                        // with white or dark lettering are not dependent on their hue.
-                        Bitmap contrast=makeOcrContrast(input);
-                        try {
-                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
-                            api.setImage(contrast);
-                            String enhanced=api.getUTF8Text();
-                            if(enhanced!=null&&!enhanced.trim().isEmpty()) zones.append('\n').append(enhanced);
-                        } finally {
-                            if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
-                        }
+                        if(text!=null&&!text.trim().isEmpty()) priceTexts.append('\n').append(text);
+                        price=guessPrice(priceTexts.toString());
                     } finally {
                         if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
                         if(tile!=null&&!tile.isRecycled()) tile.recycle();
                     }
+                    if(!price.isEmpty()) break;
                 }
-                String recognized=mergeOcrText(sparse,mergeOcrText(block,zones.toString()));
-                String price=guessPrice(recognized);
 
-                // Fallback only when no price was found: scan a 3x3 overlapping grid.
-                // Small price labels can be diluted inside a large corner crop.
+                // Only if neither lower corner contains a readable amount, check
+                // the two upper corners. This keeps the common path fast.
                 if(price.isEmpty()) {
-                    int tileW=Math.max(1,Math.round(w*0.48f));
-                    int tileH=Math.max(1,Math.round(h*0.42f));
-                    int stepX=Math.max(1,(w-tileW)/2);
-                    int stepY=Math.max(1,(h-tileH)/2);
-                    StringBuilder fallback=new StringBuilder();
-                    for(int gy=0;gy<3;gy++) {
-                        for(int gx=0;gx<3;gx++) {
-                            int left=Math.min(w-tileW,gx*stepX);
-                            int top=Math.min(h-tileH,gy*stepY);
-                            Bitmap tile=null, enlarged=null;
-                            try {
-                                tile=Bitmap.createBitmap(source,left,top,tileW,tileH);
-                                float factor=Math.min(2.5f,1400f/Math.max(tileW,tileH));
-                                if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
-                                    Math.max(1,Math.round(tileW*factor)),
-                                    Math.max(1,Math.round(tileH*factor)),true);
-                                Bitmap input=enlarged==null?tile:enlarged;
-                                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-                                api.setImage(input);
-                                String autoText=api.getUTF8Text();
-                                if(autoText!=null&&!autoText.trim().isEmpty()) fallback.append('\n').append(autoText);
-                                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
-                                api.setImage(input);
-                                String sparseText=api.getUTF8Text();
-                                if(sparseText!=null&&!sparseText.trim().isEmpty()) fallback.append('\n').append(sparseText);
-                                Bitmap contrast=makeOcrContrast(input);
-                                try {
-                                    api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-                                    api.setImage(contrast);
-                                    String enhancedText=api.getUTF8Text();
-                                    if(enhancedText!=null&&!enhancedText.trim().isEmpty()) fallback.append('\n').append(enhancedText);
-                                } finally {
-                                    if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
-                                }
-                            } finally {
-                                if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
-                                if(tile!=null&&!tile.isRecycled()) tile.recycle();
-                            }
+                    int topH=Math.max(1,Math.round(h*0.20f));
+                    int[][] topCrops={{0,0},{Math.max(0,w-cropW),0}};
+                    for(int[] crop:topCrops) {
+                        Bitmap tile=null, enlarged=null;
+                        try {
+                            tile=Bitmap.createBitmap(source,crop[0],crop[1],
+                                Math.min(cropW,w-crop[0]),topH);
+                            float factor=Math.min(3.0f,1500f/Math.max(tile.getWidth(),tile.getHeight()));
+                            if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
+                                Math.max(1,Math.round(tile.getWidth()*factor)),
+                                Math.max(1,Math.round(tile.getHeight()*factor)),true);
+                            Bitmap input=enlarged==null?tile:enlarged;
+                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                            api.setImage(input);
+                            String text=api.getUTF8Text();
+                            if(text!=null&&!text.trim().isEmpty()) priceTexts.append('\n').append(text);
+                            price=guessPrice(priceTexts.toString());
+                        } finally {
+                            if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
+                            if(tile!=null&&!tile.isRecycled()) tile.recycle();
                         }
+                        if(!price.isEmpty()) break;
                     }
-                    recognized=mergeOcrText(recognized,fallback.toString());
-                    price=guessPrice(recognized);
                 }
+
+                // Retain price-label OCR text in the catalog alongside product text.
+                recognized=mergeOcrText(recognized,priceTexts.toString());
                 final String finalRecognized=recognized;
                 final String finalPrice=price;
                 runOnUiThread(()->{
@@ -423,7 +399,7 @@ public final class MainActivity extends Activity {
                             catalog.add(item);
                         }
                         item.put("ocr",finalRecognized);
-                        item.put("priceDetectorVersion",5);
+                        item.put("priceDetectorVersion",6);
                         if(!finalPrice.isEmpty()) item.put("originalPrice",finalPrice);
                         else item.put("originalPrice","");
                         saveCatalog();
@@ -433,8 +409,8 @@ public final class MainActivity extends Activity {
                         JSONObject saved=findByOriginal(ocrUri.toString());
                         detectedOldPrice=saved==null?finalPrice:saved.optString("originalPrice",finalPrice);
                         updateOcrStatus(finalRecognized.isEmpty()?"No se detectaron textos; podés revisar manualmente.":
-                            "Análisis automático completo · Precio: "+(detectedOldPrice.isEmpty()?"no detectado; revisar etiqueta":
-                            "$"+detectedOldPrice)+" · Texto reconocido guardado.");
+                            "Análisis automático · Precio: "+(detectedOldPrice.isEmpty()?"no detectado; revisar etiqueta":
+                            "$"+detectedOldPrice)+" · Datos guardados.");
                     }
                 });
             } catch(Exception e) { runOnUiThread(()->{
