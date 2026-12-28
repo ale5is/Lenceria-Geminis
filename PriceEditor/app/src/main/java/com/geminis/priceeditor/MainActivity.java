@@ -146,6 +146,7 @@ public final class MainActivity extends Activity {
         if(sourceImages.isEmpty()) { toast("No encontré imágenes en esa carpeta"); return; }
         imageIndex=0;
         openImageAt(imageIndex);
+        enqueueFolderPreanalysis(1);
     }
 
     private void openImageAt(int index) {
@@ -155,7 +156,7 @@ public final class MainActivity extends Activity {
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
         JSONObject cached=findByOriginal(currentImageUri.toString());
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<6 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<7 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
         else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
@@ -296,8 +297,8 @@ public final class MainActivity extends Activity {
 
     private void runOfflineOcr() {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
-        final Uri ocrUri=currentImageUri;
-        final String ocrName=currentName;
+        final Uri uri=currentImageUri;
+        final String name=currentName;
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
         final float scale=max>1800?1800f/max:1f;
@@ -305,11 +306,44 @@ public final class MainActivity extends Activity {
             ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
-        updateOcrStatus("Leyendo datos y buscando la etiqueta de precio en los bordes…");
-        ocrExecutor.execute(()->{
-            TessBaseAPI api=new TessBaseAPI();
-            try {
-                File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
+        updateOcrStatus("Analizando esta imagen…");
+        ocrExecutor.execute(()->performOfflineOcr(uri,name,source));
+    }
+
+    // One serial worker handles current and upcoming images, keeping RAM bounded.
+    private void enqueueFolderPreanalysis(int firstIndex) {
+        for(int i=Math.max(0,firstIndex);i<sourceImages.size();i++) {
+            final DocumentFile file=sourceImages.get(i);
+            final Uri uri=file.getUri();
+            final String name=file.getName()==null?"articulo":file.getName();
+            JSONObject cached=findByOriginal(uri.toString());
+            if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=7
+                &&!cached.optString("originalPrice","").isEmpty()) continue;
+            ocrExecutor.execute(()->{
+                Bitmap bitmap=null;
+                try {
+                    bitmap=decode(uri);
+                    if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
+                    int max=Math.max(bitmap.getWidth(),bitmap.getHeight());
+                    float scale=max>1800?1800f/max:1f;
+                    Bitmap source=scale<1f
+                        ? Bitmap.createScaledBitmap(bitmap,Math.max(1,Math.round(bitmap.getWidth()*scale)),
+                            Math.max(1,Math.round(bitmap.getHeight()*scale)),true)
+                        : bitmap.copy(Bitmap.Config.ARGB_8888,false);
+                    performOfflineOcr(uri,name,source);
+                } catch(Exception e) {
+                    android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
+                } finally {
+                    if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
+                }
+            });
+        }
+    }
+
+    private void performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source) {
+        TessBaseAPI api=new TessBaseAPI();
+        try {
+            File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
                 if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
                 copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
                 copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
@@ -403,12 +437,12 @@ public final class MainActivity extends Activity {
                             "$"+detectedOldPrice)+" · Datos guardados.");
                     }
                 });
-            } catch(Exception e) { runOnUiThread(()->{
-                if(ocrUri.equals(currentImageUri)) updateOcrStatus("No se pudo completar el OCR: "+e.getMessage());
-            }); }
-            finally { api.recycle(); if(source!=displayed&&!source.isRecycled()) source.recycle(); }
-        });
+        } catch(Exception e) {
+            runOnUiThread(()->{ if(ocrUri.equals(currentImageUri)) updateOcrStatus("No se pudo completar el OCR: "+e.getMessage()); });
+        } finally { api.recycle(); if(source!=null&&!source.isRecycled()) source.recycle(); }
+
     }
+
     private Bitmap makeOcrContrast(Bitmap input) {
         int width=input.getWidth(), height=input.getHeight();
         int count=width*height;
