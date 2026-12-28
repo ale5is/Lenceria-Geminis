@@ -583,7 +583,7 @@ public final class MainActivity extends Activity {
             }
             if(amount==null) {
                 // Only fall back to the whole OCR line when it is compact enough to be a price label.
-                if(bestLine.width()>imageWidth*0.48f) return new PriceDetection("",null);
+                if(bestLine.width()>imageWidth*0.40f) return new PriceDetection("",null);
                 amount=new Rect(bestLine);
             }
             Rect union=new Rect(amount);
@@ -594,8 +594,8 @@ public final class MainActivity extends Activity {
                     &&gap>=-Math.max(2,amount.height()/3)&&gap<=amount.height()*1.8f)
                     union.union(currency);
             }
-            float padY=Math.max(2f,union.height()*0.18f);
-            float padX=Math.max(2f,union.height()*(currency==null?0.38f:0.16f));
+            float padY=Math.max(3f,union.height()*0.22f);
+            float padX=Math.max(3f,union.height()*(currency==null?0.48f:0.20f));
             float left=Math.max(0f,union.left-padX);
             float top=Math.max(0f,union.top-padY);
             float right=Math.min(imageWidth,union.right+padX);
@@ -613,7 +613,6 @@ public final class MainActivity extends Activity {
     private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
         // Require the currency marker. OCR is constrained to the marker and amount.
-        CURRENCY_PRICE_PATTERN.matcher(text).reset();
         Matcher m=CURRENCY_PRICE_PATTERN.matcher(text);
         while(m.find()) {
             String digits=m.group(1).replaceAll("[^0-9]","");
