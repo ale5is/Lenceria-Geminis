@@ -787,7 +787,6 @@ public final class MainActivity extends Activity {
 
     private void showPriceDialog() {
         if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
-        editor.setPrice("");
         if(currentPriceCandidates!=null&&currentPriceCandidates.length()>1) {
             String[] choices=new String[currentPriceCandidates.length()];
             for(int i=0;i<choices.length;i++) { JSONObject candidate=currentPriceCandidates.optJSONObject(i); choices[i]=(i+1)+". "+(candidate==null?"":candidate.optString("value","")); }
@@ -798,11 +797,13 @@ public final class MainActivity extends Activity {
                     selectedPriceIndex=which;
                     detectedOldPrice=candidate.optString("value","");
                     editor.setDetectedPriceBox((float)candidate.optDouble("left",0),(float)candidate.optDouble("top",0),(float)candidate.optDouble("right",0),(float)candidate.optDouble("bottom",0));
+                    editor.setPrice("");
                     showPriceEditorDialog();
                 }).setNegativeButton("Cancelar",null).show();
             return;
         }
         if(!editor.hasDetectedPriceBox) { toast("Se leyó el texto, pero no hay una ubicación fiable para cubrir el importe."); return; }
+        editor.setPrice("");
         showPriceEditorDialog();
     }
 
