@@ -363,13 +363,13 @@ public final class MainActivity extends Activity {
             item.put("originalPrice","");
             saveCatalog();
             updateScannedStatus();
-            if(uri.equals(currentImageUri)) { currentProductName=""; updateProductNameStatus(); }
+            if(uri.equals(currentImageUri)) { currentProductName=""; currentPriceCandidates=new JSONArray(); updateProductNameStatus(); }
         } catch(Exception e) {
             android.util.Log.e("PriceEditorOCR","No se pudo guardar el fallo de OCR",e);
         }
     }
 
-    // Count only source images for which OCR confirmed a currency price.
+    // Count every source image whose text pass completed, even when no amount was found.
     private void updateScannedStatus() {
         if(scannedStatus==null) return;
         int scanned=0;
@@ -618,13 +618,18 @@ public final class MainActivity extends Activity {
                 while(matcher.find()) {
                     String raw=matcher.group(),digits=digitsOnly(raw);
                     boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
-                    if(digits.length()<3||digits.length()>9||line.confidence<18f) continue;
-                    if(digits.length()<4&&!currency) continue;
+                    if(digits.length()<3||digits.length()>9) continue;
+                    String lineContext=line.text.toLowerCase(Locale.ROOT);
+                    boolean priceContext=lineContext.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\\\$).*");
+                    if(digits.length()<4&&!currency&&!priceContext) continue;
                     lineMatches.add(digits);
                 }
                 for(String digits:lineMatches) {
                     Rect amount=findPriceWordBounds(words,line.bounds,digits);
-                    if(amount==null&&lineMatches.size()==1) amount=new Rect(line.bounds);
+                    if(amount==null&&lineMatches.size()==1) {
+                        String residual=PRICE_CANDIDATE_PATTERN.matcher(line.text).replaceAll(" ").replaceAll("[^\\\\p{L}]","").trim();
+                        if(residual.isEmpty()) amount=new Rect(line.bounds);
+                    }
                     if(amount==null) { candidates.add(new PriceCandidate(digits,null,line.confidence)); continue; }
                     Rect padded=expandPriceBounds(amount,imageWidth,imageHeight);
                     float[] normalized={padded.left/(float)imageWidth,padded.top/(float)imageHeight,
@@ -783,7 +788,8 @@ public final class MainActivity extends Activity {
 
     private void showPriceEditorDialog() {
         JSONObject old=findByOriginal(currentImageUri.toString());
-        String original=old==null?detectedOldPrice:old.optString("originalPrice",detectedOldPrice);
+        String original=detectedOldPrice;
+        if(original==null||original.isEmpty()) original=old==null?"":old.optString("originalPrice","");
         String latest=old==null?"":old.optString("currentPrice","");
         LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
         TextView preview=new TextView(this);
@@ -1020,7 +1026,7 @@ public final class MainActivity extends Activity {
             pair.addView(original,new LinearLayout.LayoutParams(0,360,1));
             pair.addView(edited,new LinearLayout.LayoutParams(0,360,1));
             TextView detail=new TextView(this);
-            detail.setText("ORIGINAL                         EDITADO\nTipo: "+item.optString("type")+" #"+item.optInt("number")+"\nPrecio anterior: "+item.optString("originalPrice")+"\nPrecio actual: "+item.optString("currentPrice")+"\n"+item.optString("ocr"));
+            detail.setText("ORIGINAL                         EDITADO\nProducto: "+item.optString("productName")+"\nTipo: "+item.optString("type")+" #"+item.optInt("number")+"\nPrecio anterior: "+item.optString("originalPrice")+"\nPrecio actual: "+item.optString("currentPrice")+"\nPrecios detectados: "+formatDetectedPrices(item)+"\n"+item.optString("ocr"));
             LinearLayout wrap=new LinearLayout(this); wrap.setOrientation(LinearLayout.VERTICAL); wrap.addView(pair); wrap.addView(detail);
             new AlertDialog.Builder(this).setTitle(item.optString("name")).setView(wrap)
                 .setPositiveButton("Volver a editar",(d,w)->openImage(Uri.parse(item.optString("originalUri")),item.optString("name")))
@@ -1038,6 +1044,19 @@ public final class MainActivity extends Activity {
         if(s==null)return "";
         return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;");
     }
+    private String formatDetectedPrices(JSONObject item) {
+        JSONArray prices=item.optJSONArray("detectedPrices");
+        if(prices==null)return "";
+        StringBuilder value=new StringBuilder();
+        for(int i=0;i<prices.length();i++) {
+            JSONObject candidate=prices.optJSONObject(i);
+            if(candidate==null)continue;
+            if(value.length()>0)value.append(" | ");
+            value.append(candidate.optString("value",""));
+        }
+        return value.toString();
+    }
+
     private void writeExcel(OutputStream out) throws Exception {
         ArrayList<JSONObject> sorted=new ArrayList<>(catalog);
         java.util.Collections.sort(sorted,(a,b)->{
@@ -1045,10 +1064,10 @@ public final class MainActivity extends Activity {
             return c!=0?c:Integer.compare(a.optInt("number"),b.optInt("number"));
         });
         StringBuilder x=new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet ss:Name=\"Catalogo\"><Table>");
-        String[] headers={"Tipo","Número","Nombre del producto","Nombre del archivo","Precio original","Precio actual","Texto reconocido","Imagen original URI","Imagen editada URI"};
+        String[] headers={"Tipo","Número","Nombre del producto","Nombre del archivo","Precio principal","Precio editado","Todos los precios detectados","Texto reconocido","Imagen original URI","Imagen editada URI"};
         x.append("<Row>"); for(String h:headers)x.append("<Cell><Data ss:Type=\"String\">").append(xml(h)).append("</Data></Cell>"); x.append("</Row>");
         for(JSONObject o:sorted) {
-            String[] vals={o.optString("type"),String.valueOf(o.optInt("number")),o.optString("productName"),o.optString("name"),o.optString("originalPrice"),o.optString("currentPrice"),o.optString("ocr"),o.optString("originalUri"),o.optString("editedUri")};
+            String[] vals={o.optString("type"),String.valueOf(o.optInt("number")),o.optString("productName"),o.optString("name"),o.optString("originalPrice"),o.optString("currentPrice"),formatDetectedPrices(o),o.optString("ocr"),o.optString("originalUri"),o.optString("editedUri")};
             x.append("<Row>"); for(String v:vals)x.append("<Cell><Data ss:Type=\"String\">").append(xml(v)).append("</Data></Cell>"); x.append("</Row>");
         }
         x.append("</Table></Worksheet></Workbook>"); out.write(x.toString().getBytes("UTF-8")); out.flush();
