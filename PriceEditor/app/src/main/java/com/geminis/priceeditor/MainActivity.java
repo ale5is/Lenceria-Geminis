@@ -49,8 +49,8 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
-    private static final int OCR_ANALYSIS_VERSION=14;
-    private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?[0-9]{1,3}(?![\\p{L}\\d])");
+    private static final int OCR_ANALYSIS_VERSION=15;
+    private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?i:AR\\s*\\$|\\$)\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{1,9})(?![\\p{L}\\d])");
     private Uri sourceTree, outputTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
@@ -431,7 +431,7 @@ public final class MainActivity extends Activity {
             updateOcrStatus("No hay memoria suficiente para analizar esta imagen.");
             return;
         }
-        updateOcrStatus("Analizando texto y buscando precios en todo el borde inferior…");
+        updateOcrStatus("Buscando únicamente $ + dígitos dentro de los recuadros del borde inferior…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=null;
             try {
@@ -571,7 +571,7 @@ public final class MainActivity extends Activity {
                     item.put("productName",finalProductName);
                     item.put("detectedPrices",finalPrices);
                     item.put("priceDetectorVersion",OCR_ANALYSIS_VERSION);
-                    item.put("priceAnalysisDone",true);
+                    item.put("priceAnalysisDone",finalPrices.length()>0);
                     item.put("priceAnalysisError",false);
                     if(!finalPrice.isEmpty()&&finalPriceBox!=null) {
                         item.put("originalPrice",finalPrice);
@@ -599,7 +599,9 @@ public final class MainActivity extends Activity {
                     if(finalPriceBox!=null)
                         editor.setDetectedPriceBox(finalPriceBox[0],finalPriceBox[1],finalPriceBox[2],finalPriceBox[3]);
                     else editor.clearDetectedPriceBox();
-                    updateOcrStatus("Texto leído una vez · "+finalPrices.length()+" importe(s) separado(s).");
+                    updateOcrStatus(finalPrices.length()>0
+                        ?"Símbolo monetario y "+finalPrices.length()+" importe(s) detectado(s)."
+                        :"No se encontró $ + importe. El análisis queda pendiente y se reintentará.");
                 }
             });
             return true;
@@ -642,20 +644,17 @@ public final class MainActivity extends Activity {
             } while(iterator.next(wordLevel));
 
             NameDetection name=detectProductName(lines);
-            // Buscar importes a lo largo de TODO el borde inferior, de izquierda a derecha.
-            // Se reutiliza la única pasada OCR de la imagen completa, sin una segunda pasada costosa.
+            // Recorrer TODOS los recuadros de texto del borde inferior, de izquierda a derecha.
+            // Solo cuenta un precio si el mismo recuadro contiene $ seguido inmediatamente por dígitos.
+            // El bucle no se detiene con el primer número: revisa todos los candidatos encontrados.
             final int bottomEdgeStart=(int)(imageHeight*0.58f);
             for(OcrLine line:lines) {
                 if(line.bounds.centerY()<bottomEdgeStart) continue;
                 Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(line.text);
                 ArrayList<String> lineMatches=new ArrayList<>();
                 while(matcher.find()) {
-                    String raw=matcher.group(),digits=digitsOnly(raw);
-                    boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
-                    if(digits.length()<3||digits.length()>9) continue;
-                    String lineContext=line.text.toLowerCase(Locale.ROOT);
-                    boolean priceContext=lineContext.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\$).*");
-                    if(digits.length()<4&&!currency&&!priceContext) continue;
+                    String raw=matcher.group(1),digits=digitsOnly(raw);
+                    if(digits.isEmpty()||digits.length()>9) continue;
                     lineMatches.add(digits);
                 }
                 ArrayList<Rect> usedLineBounds=new ArrayList<>();
@@ -698,24 +697,22 @@ public final class MainActivity extends Activity {
         for(OcrWord word:words) if(lineBounds.contains(word.bounds.centerX(),word.bounds.centerY())) inLine.add(word);
         java.util.Collections.sort(inLine,(a,b)->Integer.compare(a.bounds.left,b.bounds.left));
         for(int start=0;start<inLine.size();start++) {
-            String joined=""; Rect bounds=null;
+            String first=inLine.get(start).text;
+            boolean markerAttached=first.contains("$");
+            boolean markerBefore=start>0&&inLine.get(start-1).text.contains("$");
+            if(!markerAttached&&!markerBefore) continue;
+            int markerIndex=markerAttached?start:start-1;
+            String joined=""; Rect bounds=new Rect(inLine.get(markerIndex).bounds);
             for(int end=start;end<inLine.size()&&end<start+6;end++) {
                 String part=digitsOnly(inLine.get(end).text);
                 if(part.isEmpty()) continue;
                 if(!targetDigits.startsWith(joined+part)) break;
                 joined+=part;
-                if(bounds==null) bounds=new Rect(inLine.get(end).bounds); else bounds.union(inLine.get(end).bounds);
+                bounds.union(inLine.get(end).bounds);
                 if(joined.equals(targetDigits)) {
                     boolean alreadyUsed=false;
                     for(Rect used:usedBounds) if(Rect.intersects(used,bounds)){alreadyUsed=true;break;}
                     if(alreadyUsed) break;
-                    if(start>0) {
-                        OcrWord prefix=inLine.get(start-1);
-                        String marker=prefix.text.toUpperCase(Locale.ROOT);
-                        int gap=bounds.left-prefix.bounds.right;
-                        if((marker.contains("$")||marker.equals("ARS")||marker.equals("AR$"))
-                            &&gap>=-Math.max(2,bounds.height()/3)&&gap<=bounds.height()*1.8f) bounds.union(prefix.bounds);
-                    }
                     return bounds;
                 }
                 if(joined.length()>=targetDigits.length()) break;
