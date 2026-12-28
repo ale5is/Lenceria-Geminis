@@ -49,7 +49,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
-    private static final int OCR_ANALYSIS_VERSION=13;
+    private static final int OCR_ANALYSIS_VERSION=14;
     private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?[0-9]{1,3}(?![\\p{L}\\d])");
     private Uri sourceTree, outputTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
@@ -60,6 +60,7 @@ public final class MainActivity extends Activity {
     private String currentName="", currentProductName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private JSONArray currentPriceCandidates=new JSONArray();
     private int selectedPriceIndex=0;
+    private String pendingPriceValue="", pendingPriceOriginal="";
     private EditorView editor;
     private TextView ocrStatus, scannedStatus, productNameStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
@@ -200,6 +201,9 @@ public final class MainActivity extends Activity {
         if(cached!=null&&cached.optBoolean("priceBoxDetected",false)) {
             editor.setDetectedPriceBox((float)cached.optDouble("priceBoxLeft",0), (float)cached.optDouble("priceBoxTop",0),
                 (float)cached.optDouble("priceBoxRight",0), (float)cached.optDouble("priceBoxBottom",0));
+            if(cached.has("priceTextLeft")) editor.setPricePlacementBox(
+                (float)cached.optDouble("priceTextLeft",0),(float)cached.optDouble("priceTextTop",0),
+                (float)cached.optDouble("priceTextRight",0),(float)cached.optDouble("priceTextBottom",0));
         } else editor.clearDetectedPriceBox();
         if(cached==null||cached.optInt("priceDetectorVersion",0)<OCR_ANALYSIS_VERSION||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
         else if(cached.optBoolean("priceAnalysisError",false)) updateOcrStatus("No se pudo analizar esta imagen · No se repetirá automáticamente");
@@ -427,7 +431,7 @@ public final class MainActivity extends Activity {
             updateOcrStatus("No hay memoria suficiente para analizar esta imagen.");
             return;
         }
-        updateOcrStatus("Analizando una vez…");
+        updateOcrStatus("Analizando texto y buscando precios en todo el borde inferior…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=null;
             try {
@@ -638,7 +642,11 @@ public final class MainActivity extends Activity {
             } while(iterator.next(wordLevel));
 
             NameDetection name=detectProductName(lines);
+            // Buscar importes a lo largo de TODO el borde inferior, de izquierda a derecha.
+            // Se reutiliza la única pasada OCR de la imagen completa, sin una segunda pasada costosa.
+            final int bottomEdgeStart=(int)(imageHeight*0.58f);
             for(OcrLine line:lines) {
+                if(line.bounds.centerY()<bottomEdgeStart) continue;
                 Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(line.text);
                 ArrayList<String> lineMatches=new ArrayList<>();
                 while(matcher.find()) {
@@ -674,7 +682,9 @@ public final class MainActivity extends Activity {
             java.util.Collections.sort(candidates,(a,b)->{
                 if(a.bounds==null&&b.bounds!=null)return 1;
                 if(a.bounds!=null&&b.bounds==null)return -1;
-                return 0;
+                if(a.bounds==null)return 0;
+                int y=Float.compare(a.bounds[1],b.bounds[1]);
+                return y!=0?y:Float.compare(a.bounds[0],b.bounds[0]);
             });
             return new PriceDetection(candidates,name.value,name.confidence);
         } catch(Exception e) {
@@ -852,9 +862,12 @@ public final class MainActivity extends Activity {
         Button manual=new Button(this); manual.setText("Manual · sumar miles"); box.addView(manual);
         TextView hint=new TextView(this); hint.setText("+5 = $5.000 · +10 = $10.000 · +15 = $15.000. En Manual, escribir 20 suma $20.000.");
         box.addView(hint);
+        TextView placementHint=new TextView(this);
+        placementHint.setText("Al continuar, tocá o arrastrá el nuevo precio hasta cualquier lugar de la imagen. Se guarda automáticamente al soltarlo.");
+        placementHint.setPadding(0,8,0,4); box.addView(placementHint);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Editar precio")
             .setView(box).setNegativeButton("Cancelar",null)
-            .setPositiveButton("Guardar edición",null).create();
+            .setPositiveButton("Ubicar en imagen",null).create();
         View.OnClickListener add5=v->increasePrice(field,5000L);
         plus5.setOnClickListener(add5);
         plus10.setOnClickListener(v->increasePrice(field,10000L));
@@ -873,7 +886,11 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
             String value=field.getText().toString().trim();
             if(value.isEmpty()) { toast("Ingresá un precio"); return; }
-            saveEditedPrice(value,original); dialog.dismiss();
+            pendingPriceValue=value; pendingPriceOriginal=original;
+            editor.preparePricePlacement(value);
+            updateOcrStatus("Ubicá el nuevo precio en cualquier parte de la imagen; se guardará al soltarlo.");
+            toast("Tocá o arrastrá el precio a su nueva ubicación");
+            dialog.dismiss();
         }));
         dialog.show();
     }
@@ -1056,11 +1073,14 @@ public final class MainActivity extends Activity {
             if(editor.hasDetectedPriceBox) {
                 item.put("priceBoxDetected",true); item.put("priceBoxLeft",editor.boxX); item.put("priceBoxTop",editor.boxY);
                 item.put("priceBoxRight",editor.boxX+editor.boxW); item.put("priceBoxBottom",editor.boxY+editor.boxH);
+                item.put("priceTextLeft",editor.textBoxX); item.put("priceTextTop",editor.textBoxY);
+                item.put("priceTextRight",editor.textBoxX+editor.textBoxW); item.put("priceTextBottom",editor.textBoxY+editor.textBoxH);
             }
             item.put("ocr",currentOcr); item.put("version",version);
             if(old==null) catalog.add(item);
             saveCatalog();
-            editor.setPrice(value);
+            editor.setPrice(value); editor.placingNewPrice=false;
+            pendingPriceValue=""; pendingPriceOriginal="";
             toast("Edición guardada automáticamente: "+filename);
         } catch(Exception e) {
             if(temporary!=null&&temporary.exists()) temporary.delete();
@@ -1177,31 +1197,46 @@ public final class MainActivity extends Activity {
 
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
-        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,startX,startY;
-        boolean hasDetectedPriceBox=false;
+        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f;
+        float textBoxX=.5f,textBoxY=.72f,textBoxW=.34f,textBoxH=.12f;
+        float startX,startY,dragOffsetX,dragOffsetY;
+        boolean hasDetectedPriceBox=false, placingNewPrice=false, draggingPrice=false;
         final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         final Paint textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint coverPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         { coverPaint.setColor(Color.rgb(220,0,0)); coverPaint.setStyle(Paint.Style.FILL); }
+        final Paint placementBorderPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        { placementBorderPaint.setColor(Color.WHITE); placementBorderPaint.setStyle(Paint.Style.STROKE); placementBorderPaint.setStrokeWidth(2f); }
         final RectF imageRect=new RectF();
         EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
         void setBitmap(Bitmap b){
             Bitmap previous=bitmap; bitmap=b;
             if(previous!=null&&previous!=b&&!previous.isRecycled()) previous.recycle();
-            hasDetectedPriceBox=false; invalidate();
+            hasDetectedPriceBox=false; placingNewPrice=false; draggingPrice=false; invalidate();
         }
         void setPrice(String p){price=p;invalidate();}
         void clearDetectedPriceBox(){
-            hasDetectedPriceBox=false; invalidate();
+            hasDetectedPriceBox=false; placingNewPrice=false; invalidate();
         }
         void setDetectedPriceBox(float left,float top,float right,float bottom){
             left=clamp(left,0f,1f); top=clamp(top,0f,1f); right=clamp(right,0f,1f); bottom=clamp(bottom,0f,1f);
             if(right<=left||bottom<=top){clearDetectedPriceBox();return;}
             boxX=left; boxY=top; boxW=right-left; boxH=bottom-top;
+            setPricePlacementBox(left,top,right,bottom);
             hasDetectedPriceBox=true; invalidate();
         }
+        void setPricePlacementBox(float left,float top,float right,float bottom){
+            textBoxW=Math.max(.04f,Math.min(1f,right-left));
+            textBoxH=Math.max(.025f,Math.min(1f,bottom-top));
+            textBoxX=clamp(left,0f,1f-textBoxW);
+            textBoxY=clamp(top,0f,1f-textBoxH);
+            invalidate();
+        }
+        void preparePricePlacement(String value){
+            price=value; placingNewPrice=true; draggingPrice=false; invalidate();
+        }
         void calculateRect(){
-            if(bitmap==null)return;
+            if(bitmap==null||getWidth()<=0||getHeight()<=0)return;
             float scale=Math.min(getWidth()/(float)bitmap.getWidth(),getHeight()/(float)bitmap.getHeight());
             float w=bitmap.getWidth()*scale,h=bitmap.getHeight()*scale;
             imageRect.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);
@@ -1209,6 +1244,18 @@ public final class MainActivity extends Activity {
         RectF overlayRect(){
             float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();
             return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());
+        }
+        RectF pricePlacementRect(){
+            float x=imageRect.left+textBoxX*imageRect.width(),y=imageRect.top+textBoxY*imageRect.height();
+            return new RectF(x,y,x+textBoxW*imageRect.width(),y+textBoxH*imageRect.height());
+        }
+        void movePriceTo(float leftPx,float topPx){
+            float width=textBoxW*imageRect.width(),height=textBoxH*imageRect.height();
+            float left=clamp(leftPx,imageRect.left,imageRect.right-width);
+            float top=clamp(topPx,imageRect.top,imageRect.bottom-height);
+            textBoxX=(left-imageRect.left)/Math.max(1f,imageRect.width());
+            textBoxY=(top-imageRect.top)/Math.max(1f,imageRect.height());
+            invalidate();
         }
         void drawPriceText(Canvas canvas,RectF rect,String value){
             if(value==null||value.isEmpty())return;
@@ -1230,13 +1277,40 @@ public final class MainActivity extends Activity {
                 c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint); return;
             }
             calculateRect(); c.drawBitmap(bitmap,null,imageRect,imagePaint);
-            if(hasDetectedPriceBox){
-                RectF rect=overlayRect(); c.drawRect(rect,coverPaint);
-                if(!price.isEmpty()) drawPriceText(c,rect,price);
+            if(hasDetectedPriceBox) c.drawRect(overlayRect(),coverPaint);
+            if(hasDetectedPriceBox&&!price.isEmpty()){
+                RectF placement=pricePlacementRect();
+                c.drawRect(placement,coverPaint);
+                if(placingNewPrice) c.drawRect(placement,placementBorderPaint);
+                drawPriceText(c,placement,price);
             }
         }
         @Override public boolean onTouchEvent(MotionEvent e){
             if(bitmap==null)return false;
+            if(placingNewPrice&&hasDetectedPriceBox){
+                calculateRect();
+                if(e.getAction()==MotionEvent.ACTION_DOWN){
+                    RectF current=pricePlacementRect();
+                    if(current.contains(e.getX(),e.getY())){
+                        dragOffsetX=e.getX()-current.left; dragOffsetY=e.getY()-current.top;
+                    } else {
+                        dragOffsetX=current.width()/2f; dragOffsetY=current.height()/2f;
+                    }
+                    movePriceTo(e.getX()-dragOffsetX,e.getY()-dragOffsetY);
+                    draggingPrice=true; return true;
+                }
+                if(e.getAction()==MotionEvent.ACTION_MOVE&&draggingPrice){
+                    movePriceTo(e.getX()-dragOffsetX,e.getY()-dragOffsetY); return true;
+                }
+                if(e.getAction()==MotionEvent.ACTION_UP&&draggingPrice){
+                    movePriceTo(e.getX()-dragOffsetX,e.getY()-dragOffsetY);
+                    draggingPrice=false; placingNewPrice=false;
+                    String value=pendingPriceValue,original=pendingPriceOriginal;
+                    if(value!=null&&!value.isEmpty()) saveEditedPrice(value,original);
+                    return true;
+                }
+                return true;
+            }
             if(e.getAction()==MotionEvent.ACTION_DOWN){
                 startX=e.getX(); startY=e.getY(); return true;
             }
@@ -1252,8 +1326,12 @@ public final class MainActivity extends Activity {
             if(!hasDetectedPriceBox) throw new IllegalStateException("No hay un rectángulo OCR válido para cubrir el precio original");
             Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);
             Canvas canvas=new Canvas(copy);
-            RectF rect=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),(boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
-            canvas.drawRect(rect,coverPaint); drawPriceText(canvas,rect,value);
+            RectF cover=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),(boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
+            RectF placement=new RectF(textBoxX*copy.getWidth(),textBoxY*copy.getHeight(),
+                (textBoxX+textBoxW)*copy.getWidth(),(textBoxY+textBoxH)*copy.getHeight());
+            canvas.drawRect(cover,coverPaint);
+            canvas.drawRect(placement,coverPaint);
+            drawPriceText(canvas,placement,value);
             return copy;
         }
         float clamp(float v,float min,float max){return Math.max(min,Math.min(max,v));}
