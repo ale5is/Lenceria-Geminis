@@ -46,8 +46,8 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
-    private static final int OCR_ANALYSIS_VERSION=12;
-    private static final Pattern CURRENCY_PRICE_PATTERN=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
+    private static final int OCR_ANALYSIS_VERSION=13;
+    private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:AR\\$|ARS|\\$)\\s*[0-9]{1,3}(?![\\p{L}\\d])");
     private Uri sourceTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
@@ -55,6 +55,7 @@ public final class MainActivity extends Activity {
     private int imageIndex=-1;
     private LinearLayout screenRoot;
     private String currentName="", currentProductName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
+    private JSONArray currentPriceCandidates=new JSONArray();
     private EditorView editor;
     private TextView ocrStatus, scannedStatus, productNameStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
@@ -178,8 +179,9 @@ public final class MainActivity extends Activity {
         } else editor.clearDetectedPriceBox();
         if(cached==null||cached.optInt("priceDetectorVersion",0)<OCR_ANALYSIS_VERSION||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
         else if(cached.optBoolean("priceAnalysisError",false)) updateOcrStatus("No se pudo analizar esta imagen · No se repetirá automáticamente");
-        else if(cached.optBoolean("priceBoxDetected",false)) updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
-        else updateOcrStatus("Imagen ya analizada · No se detectó un precio fiable");
+        else if(cached.optJSONArray("detectedPrices")!=null&&cached.optJSONArray("detectedPrices").length()>0)
+            updateOcrStatus("Texto ya analizado · "+cached.optJSONArray("detectedPrices").length()+" importe(s) separados");
+        else updateOcrStatus("Texto ya analizado · No se reconocieron importes");
     }
 
     private void moveImage(int delta) {
@@ -281,12 +283,14 @@ public final class MainActivity extends Activity {
             Bitmap b=decode(uri);
             if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
             currentImageUri=uri; currentName=name==null?"articulo":name;
-            currentProductName=""; currentOcr=""; detectedOldPrice=""; currentType="Por revisar";
+            currentProductName=""; currentOcr=""; detectedOldPrice=""; currentPriceCandidates=new JSONArray(); currentType="Por revisar";
             if(editor==null) editor=new EditorView();
             editor.setBitmap(b); editor.setPrice("");
             JSONObject existing=findByOriginal(uri.toString());
             if(existing!=null) {
                 currentProductName=existing.optString("productName","");
+                currentPriceCandidates=existing.optJSONArray("detectedPrices");
+                if(currentPriceCandidates==null) currentPriceCandidates=new JSONArray();
                 currentOcr=existing.optString("ocr","");
                 detectedOldPrice=existing.optString("originalPrice","");
                 currentType=existing.optString("type","Por revisar");
@@ -323,9 +327,19 @@ public final class MainActivity extends Activity {
 
     private void updateProductNameStatus() {
         if(productNameStatus==null) return;
-        if(currentProductName==null||currentProductName.trim().isEmpty())
-            productNameStatus.setText("Nombre del producto: todavía no identificado con confianza");
-        else productNameStatus.setText("Nombre detectado: "+currentProductName);
+        StringBuilder status=new StringBuilder();
+        status.append(currentProductName==null||currentProductName.trim().isEmpty()
+            ?"Nombre: no identificado con confianza":"Nombre: "+currentProductName);
+        if(currentPriceCandidates!=null&&currentPriceCandidates.length()>0) {
+            status.append("\\nPrecios separados: ");
+            for(int i=0;i<currentPriceCandidates.length();i++) {
+                JSONObject candidate=currentPriceCandidates.optJSONObject(i);
+                if(candidate==null) continue;
+                if(i>0) status.append(" · ");
+                status.append(candidate.optString("value",""));
+            }
+        } else status.append("\\nPrecios separados: ninguno reconocido");
+        productNameStatus.setText(status.toString());
     }
 
     private void markOcrFailure(Uri uri,String name) {
@@ -344,6 +358,7 @@ public final class MainActivity extends Activity {
             item.put("priceAnalysisDone",true);
             item.put("priceAnalysisError",true);
             item.put("productName","");
+            item.put("detectedPrices",new JSONArray());
             item.put("priceBoxDetected",false);
             item.put("originalPrice","");
             saveCatalog();
@@ -360,10 +375,9 @@ public final class MainActivity extends Activity {
         int scanned=0;
         for(DocumentFile file:sourceImages) {
             JSONObject item=findByOriginal(file.getUri().toString());
-            if(item!=null&&item.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION&&item.optBoolean("priceAnalysisDone",false)&&item.optBoolean("priceBoxDetected",false)
-                &&!item.optString("originalPrice","").trim().isEmpty()) scanned++;
+            if(item!=null&&item.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION&&item.optBoolean("priceAnalysisDone",false)) scanned++;
         }
-        scannedStatus.setText("Precios escaneados: "+scanned+" de "+sourceImages.size());
+        scannedStatus.setText("Textos analizados: "+scanned+" de "+sourceImages.size());
     }
 
     private void runOfflineOcr() {
@@ -460,19 +474,28 @@ public final class MainActivity extends Activity {
     }
 
     private static final class NameDetection {
-        final String value;
-        final float confidence;
+        final String value; final float confidence;
         NameDetection(String name,float score){value=name;confidence=score;}
     }
-
-    private static final class PriceDetection {
-        final String price;
-        final float[] bounds;
-        final String productName;
-        final float nameConfidence;
-        PriceDetection(String value,float[] rect,String name,float confidence){
-            price=value; bounds=rect; productName=name; nameConfidence=confidence;
+    private static final class OcrWord {
+        final String text; final Rect bounds;
+        OcrWord(String value,Rect rect){text=value;bounds=rect;}
+    }
+    private static final class PriceCandidate {
+        final String value; final float[] bounds; final float confidence;
+        PriceCandidate(String text,float[] rect,float score){value=text;bounds=rect;confidence=score;}
+        JSONObject toJson() throws Exception {
+            JSONObject item=new JSONObject(); item.put("value",value); item.put("confidence",confidence);
+            if(bounds!=null){item.put("left",bounds[0]);item.put("top",bounds[1]);item.put("right",bounds[2]);item.put("bottom",bounds[3]);}
+            return item;
         }
+    }
+    private static final class PriceDetection {
+        final ArrayList<PriceCandidate> candidates; final String productName; final float nameConfidence;
+        PriceDetection(ArrayList<PriceCandidate> found,String name,float confidence){candidates=found;productName=name;nameConfidence=confidence;}
+        String primaryPrice(){return candidates.isEmpty()?"":candidates.get(0).value;}
+        float[] primaryBounds(){return candidates.isEmpty()?null:candidates.get(0).bounds;}
+        JSONArray toJson() throws Exception {JSONArray a=new JSONArray();for(PriceCandidate p:candidates)a.put(p.toJson());return a;}
     }
 
     private TessBaseAPI createOcrApi() throws Exception {
@@ -499,8 +522,9 @@ public final class MainActivity extends Activity {
             if(recognized==null) recognized="";
             PriceDetection detection=detectPriceOnPage(api,source.getWidth(),source.getHeight());
             final String finalRecognized=recognized;
-            final String finalPrice=detection.price;
-            final float[] finalPriceBox=detection.bounds;
+            final String finalPrice=detection.primaryPrice();
+            final float[] finalPriceBox=detection.primaryBounds();
+            final JSONArray finalPrices=detection.toJson();
             final String finalProductName=detection.productName;
             runOnUiThread(()->{
                 JSONObject item=findByOriginal(ocrUri.toString());
@@ -516,6 +540,7 @@ public final class MainActivity extends Activity {
                     }
                     item.put("ocr",finalRecognized);
                     item.put("productName",finalProductName);
+                    item.put("detectedPrices",finalPrices);
                     item.put("priceDetectorVersion",OCR_ANALYSIS_VERSION);
                     item.put("priceAnalysisDone",true);
                     item.put("priceAnalysisError",false);
@@ -527,7 +552,7 @@ public final class MainActivity extends Activity {
                         item.put("priceBoxRight",finalPriceBox[2]);
                         item.put("priceBoxBottom",finalPriceBox[3]);
                     } else {
-                        item.put("originalPrice","");
+                        item.put("originalPrice",finalPrice);
                         item.put("priceBoxDetected",false);
                     }
                     saveCatalog();
@@ -538,14 +563,13 @@ public final class MainActivity extends Activity {
                 if(ocrUri.equals(currentImageUri)) {
                     currentOcr=finalRecognized;
                     currentProductName=finalProductName;
+                    currentPriceCandidates=finalPrices;
                     updateProductNameStatus();
                     detectedOldPrice=finalPrice;
                     if(finalPriceBox!=null)
                         editor.setDetectedPriceBox(finalPriceBox[0],finalPriceBox[1],finalPriceBox[2],finalPriceBox[3]);
                     else editor.clearDetectedPriceBox();
-                    if(!finalPrice.isEmpty()&&finalPriceBox!=null)
-                        updateOcrStatus("Precio localizado · $"+finalPrice);
-                    else updateOcrStatus("Imagen analizada. No se encontró un precio confiable para cubrir.");
+                    updateOcrStatus("Texto leído una vez · "+finalPrices.length()+" importe(s) separado(s).");
                 }
             });
             return true;
@@ -562,92 +586,104 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // Reuses the single OCR result: line text/confidence for name and price,
-    // then word boxes only for the exact price mask. No second recognition is performed.
+    // One OCR pass: retain all lines, separate every monetary-looking amount and its word box.
     private PriceDetection detectPriceOnPage(TessBaseAPI api,int imageWidth,int imageHeight) {
         ResultIterator iterator=null;
-        String bestPrice="";
-        Rect bestLine=null;
-        float bestConfidence=0f;
         ArrayList<OcrLine> lines=new ArrayList<>();
+        ArrayList<OcrWord> words=new ArrayList<>();
+        ArrayList<PriceCandidate> candidates=new ArrayList<>();
         try {
             iterator=api.getResultIterator();
-            if(iterator==null) return new PriceDetection("",null,"",0f);
+            if(iterator==null) return new PriceDetection(candidates,"",0f);
             final int lineLevel=TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
             iterator.begin();
             do {
                 String line=iterator.getUTF8Text(lineLevel);
                 Rect bounds=iterator.getBoundingRect(lineLevel);
-                if(line==null||bounds==null||bounds.isEmpty()) continue;
-                float confidence=iterator.confidence(lineLevel);
-                lines.add(new OcrLine(line,new Rect(bounds),confidence));
-                String candidate=guessCurrencyPrice(line);
-                if(!candidate.isEmpty()&&(bestLine==null||confidence>bestConfidence)) {
-                    bestPrice=candidate;
-                    bestLine=new Rect(bounds);
-                    bestConfidence=confidence;
-                }
+                if(line!=null&&bounds!=null&&!bounds.isEmpty())
+                    lines.add(new OcrLine(line,new Rect(bounds),iterator.confidence(lineLevel)));
             } while(iterator.next(lineLevel));
-            NameDetection name=detectProductName(lines);
-            if(bestLine==null) return new PriceDetection("",null,name.value,name.confidence);
-
-            ArrayList<String> tokens=new ArrayList<>();
-            ArrayList<Rect> tokenBounds=new ArrayList<>();
-            Rect currency=null;
             final int wordLevel=TessBaseAPI.PageIteratorLevel.RIL_WORD;
             iterator.begin();
             do {
                 String word=iterator.getUTF8Text(wordLevel);
                 Rect bounds=iterator.getBoundingRect(wordLevel);
-                if(word==null||bounds==null||bounds.isEmpty()) continue;
-                if(!bestLine.contains(bounds.centerX(),bounds.centerY())) continue;
-                if(word.trim().equals("$")) {
-                    currency=new Rect(bounds);
-                } else if(!digitsOnly(word).isEmpty()) {
-                    tokens.add(digitsOnly(word));
-                    tokenBounds.add(new Rect(bounds));
-                }
+                if(word!=null&&bounds!=null&&!bounds.isEmpty()) words.add(new OcrWord(word.trim(),new Rect(bounds)));
             } while(iterator.next(wordLevel));
 
-            Rect amount=null;
-            for(int i=0;i<tokens.size()&&amount==null;i++) {
-                String joined="";
-                Rect sequence=null;
-                for(int j=i;j<tokens.size()&&j<i+4;j++) {
-                    joined+=tokens.get(j);
-                    if(sequence==null) sequence=new Rect(tokenBounds.get(j));
-                    else sequence.union(tokenBounds.get(j));
-                    if(joined.equals(bestPrice)) { amount=new Rect(sequence); break; }
-                    if(!bestPrice.startsWith(joined)) break;
+            NameDetection name=detectProductName(lines);
+            for(OcrLine line:lines) {
+                Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(line.text);
+                ArrayList<String> lineMatches=new ArrayList<>();
+                while(matcher.find()) {
+                    String raw=matcher.group(),digits=digitsOnly(raw);
+                    boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
+                    if(digits.length()<3||digits.length()>9||line.confidence<18f) continue;
+                    if(digits.length()<4&&!currency) continue;
+                    lineMatches.add(digits);
+                }
+                for(String digits:lineMatches) {
+                    Rect amount=findPriceWordBounds(words,line.bounds,digits);
+                    if(amount==null&&lineMatches.size()==1) amount=new Rect(line.bounds);
+                    if(amount==null) { candidates.add(new PriceCandidate(digits,null,line.confidence)); continue; }
+                    Rect padded=expandPriceBounds(amount,imageWidth,imageHeight);
+                    float[] normalized={padded.left/(float)imageWidth,padded.top/(float)imageHeight,
+                        padded.right/(float)imageWidth,padded.bottom/(float)imageHeight};
+                    boolean duplicate=false;
+                    for(PriceCandidate prior:candidates) {
+                        if(prior.value.equals(digits)&&prior.bounds!=null
+                            &&Math.abs(prior.bounds[1]-normalized[1])<0.01f
+                            &&Math.abs(prior.bounds[0]-normalized[0])<0.01f){duplicate=true;break;}
+                    }
+                    if(!duplicate)candidates.add(new PriceCandidate(digits,normalized,line.confidence));
                 }
             }
-            if(amount==null) {
-                // Only fall back to the whole OCR line when it is compact enough to be a price label.
-                if(bestLine.width()>imageWidth*0.40f) return new PriceDetection("",null,name.value,name.confidence);
-                amount=new Rect(bestLine);
-            }
-            Rect union=new Rect(amount);
-            if(currency!=null) {
-                int overlap=Math.min(amount.bottom,currency.bottom)-Math.max(amount.top,currency.top);
-                int gap=amount.left-currency.right;
-                if(overlap>Math.min(amount.height(),currency.height())*0.35f
-                    &&gap>=-Math.max(2,amount.height()/3)&&gap<=amount.height()*1.8f)
-                    union.union(currency);
-            }
-            float padY=Math.max(3f,union.height()*0.22f);
-            float padX=Math.max(3f,union.height()*(currency==null?0.48f:0.20f));
-            float left=Math.max(0f,union.left-padX);
-            float top=Math.max(0f,union.top-padY);
-            float right=Math.min(imageWidth,union.right+padX);
-            float bottom=Math.min(imageHeight,union.bottom+padY);
-            if(right<=left||bottom<=top) return new PriceDetection("",null,name.value,name.confidence);
-            return new PriceDetection(bestPrice,new float[]{left/imageWidth,top/imageHeight,right/imageWidth,bottom/imageHeight},name.value,name.confidence);
+            java.util.Collections.sort(candidates,(a,b)->{
+                if(a.bounds==null&&b.bounds!=null)return 1;
+                if(a.bounds!=null&&b.bounds==null)return -1;
+                return 0;
+            });
+            return new PriceDetection(candidates,name.value,name.confidence);
         } catch(Exception e) {
-            android.util.Log.w("PriceEditorOCR","No se pudieron leer las coordenadas del precio",e);
-            return new PriceDetection("",null,"",0f);
-        } finally {
-            if(iterator!=null) iterator.delete();
+            android.util.Log.w("PriceEditorOCR","No se pudieron separar los importes del texto OCR",e);
+            return new PriceDetection(new ArrayList<>(),"",0f);
+        } finally { if(iterator!=null) iterator.delete(); }
+    }
+
+    private Rect findPriceWordBounds(ArrayList<OcrWord> words,Rect lineBounds,String targetDigits) {
+        ArrayList<OcrWord> inLine=new ArrayList<>();
+        for(OcrWord word:words) if(lineBounds.contains(word.bounds.centerX(),word.bounds.centerY())) inLine.add(word);
+        java.util.Collections.sort(inLine,(a,b)->Integer.compare(a.bounds.left,b.bounds.left));
+        for(int start=0;start<inLine.size();start++) {
+            String joined=""; Rect bounds=null;
+            for(int end=start;end<inLine.size()&&end<start+6;end++) {
+                String part=digitsOnly(inLine.get(end).text);
+                if(part.isEmpty()) continue;
+                if(!targetDigits.startsWith(joined+part)) break;
+                joined+=part;
+                if(bounds==null) bounds=new Rect(inLine.get(end).bounds); else bounds.union(inLine.get(end).bounds);
+                if(joined.equals(targetDigits)) {
+                    if(start>0) {
+                        OcrWord prefix=inLine.get(start-1);
+                        String marker=prefix.text.toUpperCase(Locale.ROOT);
+                        int gap=bounds.left-prefix.bounds.right;
+                        if((marker.contains("$")||marker.equals("ARS")||marker.equals("AR$"))
+                            &&gap>=-Math.max(2,bounds.height()/3)&&gap<=bounds.height()*1.8f) bounds.union(prefix.bounds);
+                    }
+                    return bounds;
+                }
+                if(joined.length()>=targetDigits.length()) break;
+            }
         }
+        return null;
+    }
+
+    private Rect expandPriceBounds(Rect amount,int imageWidth,int imageHeight) {
+        float padX=Math.max(5f,amount.height()*0.42f),padY=Math.max(5f,amount.height()*0.36f);
+        return new Rect(Math.max(0,(int)Math.floor(amount.left-padX)),
+            Math.max(0,(int)Math.floor(amount.top-padY)),
+            Math.min(imageWidth,(int)Math.ceil(amount.right+padX)),
+            Math.min(imageHeight,(int)Math.ceil(amount.bottom+padY)));
     }
 
     // Candidate scoring uses OCR confidence and relative text size; uncertain names stay blank.
@@ -677,7 +713,7 @@ public final class MainActivity extends Activity {
     private String cleanProductNameLine(String line) {
         if(line==null) return "";
         String cleaned=line.replace('\u00A0',' ').replaceAll("\\s+"," ").trim();
-        cleaned=CURRENCY_PRICE_PATTERN.matcher(cleaned).replaceAll(" ");
+        cleaned=PRICE_CANDIDATE_PATTERN.matcher(cleaned).replaceAll(" ");
         return cleaned.replaceAll("\\s+"," ").trim()
             .replaceAll("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$","");
     }
@@ -699,17 +735,8 @@ public final class MainActivity extends Activity {
 
     private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
-        // Require the currency marker. OCR is constrained to the marker and amount.
-        Matcher m=CURRENCY_PRICE_PATTERN.matcher(text);
-        while(m.find()) {
-            String digits=m.group(1).replaceAll("[^0-9]","");
-            if(digits.length()<4||digits.length()>9) continue;
-            try {
-                long amount=Long.parseLong(digits);
-                if(amount>=1000L&&amount<=999999999L) return digits;
-            } catch(Exception ignored) {}
-        }
-        return "";
+        Matcher matcher=PRICE_CANDIDATE_PATTERN.matcher(text);
+        return matcher.find()?digitsOnly(matcher.group()):"";
     }
 
     private void copyAssetIfMissing(String asset,File target) throws Exception {
@@ -737,7 +764,24 @@ public final class MainActivity extends Activity {
 
     private void showPriceDialog() {
         if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
-        if(!editor.hasDetectedPriceBox) { toast("No se detectó un precio fiable en esta imagen. No voy a cubrir una zona al azar."); return; }
+        if(currentPriceCandidates!=null&&currentPriceCandidates.length()>1) {
+            String[] choices=new String[currentPriceCandidates.length()];
+            for(int i=0;i<choices.length;i++) { JSONObject candidate=currentPriceCandidates.optJSONObject(i); choices[i]=(i+1)+". "+(candidate==null?"":candidate.optString("value","")); }
+            new AlertDialog.Builder(this).setTitle("Elegí el precio que querés reemplazar")
+                .setItems(choices,(dialog,which)->{
+                    JSONObject candidate=currentPriceCandidates.optJSONObject(which);
+                    if(candidate==null||!candidate.has("left")) { toast("Ese importe no tiene una ubicación OCR segura."); return; }
+                    detectedOldPrice=candidate.optString("value","");
+                    editor.setDetectedPriceBox((float)candidate.optDouble("left",0),(float)candidate.optDouble("top",0),(float)candidate.optDouble("right",0),(float)candidate.optDouble("bottom",0));
+                    showPriceEditorDialog();
+                }).setNegativeButton("Cancelar",null).show();
+            return;
+        }
+        if(!editor.hasDetectedPriceBox) { toast("Se leyó el texto, pero no hay una ubicación fiable para cubrir el importe."); return; }
+        showPriceEditorDialog();
+    }
+
+    private void showPriceEditorDialog() {
         JSONObject old=findByOriginal(currentImageUri.toString());
         String original=old==null?detectedOldPrice:old.optString("originalPrice",detectedOldPrice);
         String latest=old==null?"":old.optString("currentPrice","");
@@ -930,6 +974,10 @@ public final class MainActivity extends Activity {
             item.put("name",currentName); item.put("productName",currentProductName); item.put("originalUri",currentImageUri.toString());
             item.put("editedUri",saved.getUri().toString());
             item.put("originalPrice",original); item.put("currentPrice",value);
+            if(editor.hasDetectedPriceBox) {
+                item.put("priceBoxDetected",true); item.put("priceBoxLeft",editor.boxX); item.put("priceBoxTop",editor.boxY);
+                item.put("priceBoxRight",editor.boxX+editor.boxW); item.put("priceBoxBottom",editor.boxY+editor.boxH);
+            }
             item.put("ocr",currentOcr); item.put("version",version);
             if(old==null) catalog.add(item);
             saveCatalog();
@@ -1029,7 +1077,6 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy() {
         ocrExecutor.shutdownNow();
         if(editor!=null) {
-            editor.recyclePatch();
             if(editor.bitmap!=null&&!editor.bitmap.isRecycled()) editor.bitmap.recycle();
         }
         super.onDestroy();
@@ -1037,89 +1084,31 @@ public final class MainActivity extends Activity {
 
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
-        Bitmap backgroundPatch;
         float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,startX,startY;
         boolean hasDetectedPriceBox=false;
         final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         final Paint textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint coverPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        { coverPaint.setColor(Color.rgb(220,0,0)); coverPaint.setStyle(Paint.Style.FILL); }
         final RectF imageRect=new RectF();
         EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
         void setBitmap(Bitmap b){
             Bitmap previous=bitmap; bitmap=b;
-            recyclePatch();
             if(previous!=null&&previous!=b&&!previous.isRecycled()) previous.recycle();
             hasDetectedPriceBox=false; invalidate();
         }
         void setPrice(String p){price=p;invalidate();}
-        void recyclePatch(){
-            if(backgroundPatch!=null&&!backgroundPatch.isRecycled()) backgroundPatch.recycle();
-            backgroundPatch=null;
-        }
         void clearDetectedPriceBox(){
-            hasDetectedPriceBox=false; recyclePatch(); invalidate();
+            hasDetectedPriceBox=false; invalidate();
         }
         void setDetectedPriceBox(float left,float top,float right,float bottom){
             left=clamp(left,0f,1f); top=clamp(top,0f,1f); right=clamp(right,0f,1f); bottom=clamp(bottom,0f,1f);
             if(right<=left||bottom<=top){clearDetectedPriceBox();return;}
+            float width=right-left,height=bottom-top;
+            left=clamp(left-width*.10f,0f,1f); right=clamp(right+width*.10f,0f,1f);
+            top=clamp(top-height*.10f,0f,1f); bottom=clamp(bottom+height*.10f,0f,1f);
             boxX=left; boxY=top; boxW=right-left; boxH=bottom-top;
-            hasDetectedPriceBox=true; rebuildBackgroundPatch(); invalidate();
-        }
-        void rebuildBackgroundPatch(){
-            recyclePatch();
-            if(bitmap==null||!hasDetectedPriceBox) return;
-            int left=Math.max(0,(int)Math.floor(boxX*bitmap.getWidth()));
-            int top=Math.max(0,(int)Math.floor(boxY*bitmap.getHeight()));
-            int right=Math.min(bitmap.getWidth(),(int)Math.ceil((boxX+boxW)*bitmap.getWidth()));
-            int bottom=Math.min(bitmap.getHeight(),(int)Math.ceil((boxY+boxH)*bitmap.getHeight()));
-            int width=right-left,height=bottom-top;
-            if(width<2||height<2) return;
-            int[] topEdge=new int[width],bottomEdge=new int[width];
-            int[] leftEdge=new int[height],rightEdge=new int[height];
-            for(int x=0;x<width;x++){
-                topEdge[x]=sampleVertical(bitmap,left+x,top-1,-1);
-                bottomEdge[x]=sampleVertical(bitmap,left+x,bottom,1);
-            }
-            for(int y=0;y<height;y++){
-                leftEdge[y]=sampleHorizontal(bitmap,left-1,top+y,-1);
-                rightEdge[y]=sampleHorizontal(bitmap,right,top+y,1);
-            }
-            int[] pixels=new int[width*height];
-            for(int y=0;y<height;y++){
-                float fy=(y+1f)/(height+1f);
-                for(int x=0;x<width;x++){
-                    float fx=(x+1f)/(width+1f);
-                    int vertical=blend(topEdge[x],bottomEdge[x],fy);
-                    int horizontal=blend(leftEdge[y],rightEdge[y],fx);
-                    pixels[y*width+x]=blend(vertical,horizontal,0.5f);
-                }
-            }
-            backgroundPatch=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-            backgroundPatch.setPixels(pixels,0,width,0,0,width,height);
-        }
-        int sampleVertical(Bitmap source,int x,int y,int step){
-            long red=0,green=0,blue=0;
-            for(int i=0;i<3;i++){
-                int sy=Math.max(0,Math.min(source.getHeight()-1,y+i*step));
-                int color=source.getPixel(Math.max(0,Math.min(source.getWidth()-1,x)),sy);
-                red+=Color.red(color); green+=Color.green(color); blue+=Color.blue(color);
-            }
-            return Color.rgb((int)(red/3),(int)(green/3),(int)(blue/3));
-        }
-        int sampleHorizontal(Bitmap source,int x,int y,int step){
-            long red=0,green=0,blue=0;
-            for(int i=0;i<3;i++){
-                int sx=Math.max(0,Math.min(source.getWidth()-1,x+i*step));
-                int color=source.getPixel(sx,Math.max(0,Math.min(source.getHeight()-1,y)));
-                red+=Color.red(color); green+=Color.green(color); blue+=Color.blue(color);
-            }
-            return Color.rgb((int)(red/3),(int)(green/3),(int)(blue/3));
-        }
-        int blend(int a,int b,float amount){
-            amount=Math.max(0f,Math.min(1f,amount));
-            return Color.rgb(
-                Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*amount),
-                Math.round(Color.green(a)+(Color.green(b)-Color.green(a))*amount),
-                Math.round(Color.blue(a)+(Color.blue(b)-Color.blue(a))*amount));
+            hasDetectedPriceBox=true; invalidate();
         }
         void calculateRect(){
             if(bitmap==null)return;
@@ -1132,18 +1121,8 @@ public final class MainActivity extends Activity {
             return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());
         }
         void drawPriceText(Canvas canvas,RectF rect,String value){
-            if(value==null||value.isEmpty()||backgroundPatch==null)return;
-            long luminance=0; int samples=0;
-            int stepX=Math.max(1,backgroundPatch.getWidth()/8),stepY=Math.max(1,backgroundPatch.getHeight()/6);
-            for(int y=0;y<backgroundPatch.getHeight();y+=stepY){
-                for(int x=0;x<backgroundPatch.getWidth();x+=stepX){
-                    int color=backgroundPatch.getPixel(x,y);
-                    luminance+=Color.red(color)*299L+Color.green(color)*587L+Color.blue(color)*114L;
-                    samples++;
-                }
-            }
-            int average=samples==0?255:(int)(luminance/(samples*1000L));
-            textPaint.setColor(average<145?Color.WHITE:Color.BLACK);
+            if(value==null||value.isEmpty())return;
+            textPaint.clearShadowLayer(); textPaint.setColor(Color.WHITE);
             textPaint.setTextAlign(Paint.Align.CENTER);
             textPaint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.BOLD));
             float size=Math.max(8f,rect.height()*.76f);
@@ -1161,10 +1140,8 @@ public final class MainActivity extends Activity {
                 c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint); return;
             }
             calculateRect(); c.drawBitmap(bitmap,null,imageRect,imagePaint);
-            if(!price.isEmpty()&&hasDetectedPriceBox&&backgroundPatch!=null){
-                RectF rect=overlayRect();
-                c.drawBitmap(backgroundPatch,null,rect,imagePaint);
-                drawPriceText(c,rect,price);
+            if(!price.isEmpty()&&hasDetectedPriceBox){
+                RectF rect=overlayRect(); c.drawRect(rect,coverPaint); drawPriceText(c,rect,price);
             }
         }
         @Override public boolean onTouchEvent(MotionEvent e){
@@ -1182,14 +1159,10 @@ public final class MainActivity extends Activity {
         }
         Bitmap renderExport(String value){
             if(!hasDetectedPriceBox) throw new IllegalStateException("No hay un rectángulo OCR válido para cubrir el precio original");
-            if(backgroundPatch==null) rebuildBackgroundPatch();
-            if(backgroundPatch==null) throw new IllegalStateException("No se pudo reconstruir el fondo del precio anterior");
             Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);
             Canvas canvas=new Canvas(copy);
-            RectF rect=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),
-                (boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
-            canvas.drawBitmap(backgroundPatch,null,rect,imagePaint);
-            drawPriceText(canvas,rect,value);
+            RectF rect=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),(boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
+            canvas.drawRect(rect,coverPaint); drawPriceText(canvas,rect,value);
             return copy;
         }
         float clamp(float v,float min,float max){return Math.max(min,Math.min(max,v));}
