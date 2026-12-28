@@ -56,6 +56,7 @@ public final class MainActivity extends Activity {
     private LinearLayout screenRoot;
     private String currentName="", currentProductName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private JSONArray currentPriceCandidates=new JSONArray();
+    private int selectedPriceIndex=0;
     private EditorView editor;
     private TextView ocrStatus, scannedStatus, productNameStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
@@ -291,6 +292,7 @@ public final class MainActivity extends Activity {
                 currentProductName=existing.optString("productName","");
                 currentPriceCandidates=existing.optJSONArray("detectedPrices");
                 if(currentPriceCandidates==null) currentPriceCandidates=new JSONArray();
+                selectedPriceIndex=Math.max(0,existing.optInt("selectedPriceIndex",0));
                 currentOcr=existing.optString("ocr","");
                 detectedOldPrice=existing.optString("originalPrice","");
                 currentType=existing.optString("type","Por revisar");
@@ -363,7 +365,7 @@ public final class MainActivity extends Activity {
             item.put("originalPrice","");
             saveCatalog();
             updateScannedStatus();
-            if(uri.equals(currentImageUri)) { currentProductName=""; currentPriceCandidates=new JSONArray(); updateProductNameStatus(); }
+            if(uri.equals(currentImageUri)) { currentProductName=""; currentPriceCandidates=new JSONArray(); selectedPriceIndex=0; updateProductNameStatus(); }
         } catch(Exception e) {
             android.util.Log.e("PriceEditorOCR","No se pudo guardar el fallo de OCR",e);
         }
@@ -564,6 +566,7 @@ public final class MainActivity extends Activity {
                     currentOcr=finalRecognized;
                     currentProductName=finalProductName;
                     currentPriceCandidates=finalPrices;
+                    selectedPriceIndex=0;
                     updateProductNameStatus();
                     detectedOldPrice=finalPrice;
                     if(finalPriceBox!=null)
@@ -620,14 +623,14 @@ public final class MainActivity extends Activity {
                     boolean currency=raw.contains("$")||raw.toUpperCase(Locale.ROOT).contains("ARS");
                     if(digits.length()<3||digits.length()>9) continue;
                     String lineContext=line.text.toLowerCase(Locale.ROOT);
-                    boolean priceContext=lineContext.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\\\$).*");
+                    boolean priceContext=lineContext.matches(".*(precio|valor|oferta|promo|ahora|antes|contado|transferencia|efectivo|ars|\\$).*");
                     if(digits.length()<4&&!currency&&!priceContext) continue;
                     lineMatches.add(digits);
                 }
                 for(String digits:lineMatches) {
                     Rect amount=findPriceWordBounds(words,line.bounds,digits);
                     if(amount==null&&lineMatches.size()==1) {
-                        String residual=PRICE_CANDIDATE_PATTERN.matcher(line.text).replaceAll(" ").replaceAll("[^\\\\p{L}]","").trim();
+                        String residual=PRICE_CANDIDATE_PATTERN.matcher(line.text).replaceAll(" ").replaceAll("[^\\p{L}]","").trim();
                         if(residual.isEmpty()) amount=new Rect(line.bounds);
                     }
                     if(amount==null) { candidates.add(new PriceCandidate(digits,null,line.confidence)); continue; }
@@ -776,6 +779,7 @@ public final class MainActivity extends Activity {
                 .setItems(choices,(dialog,which)->{
                     JSONObject candidate=currentPriceCandidates.optJSONObject(which);
                     if(candidate==null||!candidate.has("left")) { toast("Ese importe no tiene una ubicación OCR segura."); return; }
+                    selectedPriceIndex=which;
                     detectedOldPrice=candidate.optString("value","");
                     editor.setDetectedPriceBox((float)candidate.optDouble("left",0),(float)candidate.optDouble("top",0),(float)candidate.optDouble("right",0),(float)candidate.optDouble("bottom",0));
                     showPriceEditorDialog();
@@ -790,7 +794,7 @@ public final class MainActivity extends Activity {
         JSONObject old=findByOriginal(currentImageUri.toString());
         String original=detectedOldPrice;
         if(original==null||original.isEmpty()) original=old==null?"":old.optString("originalPrice","");
-        String latest=old==null?"":old.optString("currentPrice","");
+        String latest=old==null||old.optInt("selectedPriceIndex",0)!=selectedPriceIndex?"":old.optString("currentPrice","");
         LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
         TextView preview=new TextView(this);
         preview.setText("Precio anterior (OCR; confirmar): "+(original.isEmpty()?"No detectado":original)
@@ -979,7 +983,7 @@ public final class MainActivity extends Activity {
             item.put("number",old==null?nextNumber():old.optInt("number",nextNumber()));
             item.put("name",currentName); item.put("productName",currentProductName); item.put("originalUri",currentImageUri.toString());
             item.put("editedUri",saved.getUri().toString());
-            item.put("originalPrice",original); item.put("currentPrice",value);
+            item.put("originalPrice",original); item.put("currentPrice",value); item.put("selectedPriceIndex",selectedPriceIndex);
             if(editor.hasDetectedPriceBox) {
                 item.put("priceBoxDetected",true); item.put("priceBoxLeft",editor.boxX); item.put("priceBoxTop",editor.boxY);
                 item.put("priceBoxRight",editor.boxX+editor.boxW); item.put("priceBoxBottom",editor.boxY+editor.boxH);
@@ -1123,9 +1127,6 @@ public final class MainActivity extends Activity {
         void setDetectedPriceBox(float left,float top,float right,float bottom){
             left=clamp(left,0f,1f); top=clamp(top,0f,1f); right=clamp(right,0f,1f); bottom=clamp(bottom,0f,1f);
             if(right<=left||bottom<=top){clearDetectedPriceBox();return;}
-            float width=right-left,height=bottom-top;
-            left=clamp(left-width*.10f,0f,1f); right=clamp(right+width*.10f,0f,1f);
-            top=clamp(top-height*.10f,0f,1f); bottom=clamp(bottom+height*.10f,0f,1f);
             boxX=left; boxY=top; boxW=right-left; boxH=bottom-top;
             hasDetectedPriceBox=true; invalidate();
         }
