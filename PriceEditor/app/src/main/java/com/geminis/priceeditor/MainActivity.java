@@ -52,7 +52,7 @@ public final class MainActivity extends Activity {
     private LinearLayout screenRoot;
     private String currentName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private EditorView editor;
-    private TextView ocrStatus;
+    private TextView ocrStatus, scannedStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
     private final ArrayList<JSONObject> catalog=new ArrayList<>();
     private final HashSet<String> ocrQueued=new HashSet<>();
@@ -93,6 +93,12 @@ public final class MainActivity extends Activity {
         count.setGravity(android.view.Gravity.CENTER); count.setTextSize(18);
         bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));
         root.addView(bar);
+        scannedStatus=new TextView(this);
+        scannedStatus.setTextSize(16);
+        scannedStatus.setTextColor(Color.rgb(55,35,50));
+        scannedStatus.setPadding(4,6,4,8);
+        root.addView(scannedStatus);
+        updateScannedStatus();
         TextView swipeHint=new TextView(this); swipeHint.setText("Deslizá ← para la siguiente imagen · → para volver");
         swipeHint.setGravity(android.view.Gravity.CENTER); swipeHint.setPadding(0,4,0,8); root.addView(swipeHint);
         if(editor==null) editor=new EditorView();
@@ -300,6 +306,18 @@ public final class MainActivity extends Activity {
         if(ocrStatus!=null) ocrStatus.setText(value);
     }
 
+    // Count only source images for which OCR confirmed a currency price.
+    private void updateScannedStatus() {
+        if(scannedStatus==null) return;
+        int scanned=0;
+        for(DocumentFile file:sourceImages) {
+            JSONObject item=findByOriginal(file.getUri().toString());
+            if(item!=null&&item.optInt("priceDetectorVersion",0)>=9
+                &&!item.optString("originalPrice","").trim().isEmpty()) scanned++;
+        }
+        scannedStatus.setText("Precios escaneados: "+scanned+" de "+sourceImages.size());
+    }
+
     private void runOfflineOcr() {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
         final Uri uri=currentImageUri;
@@ -475,6 +493,7 @@ public final class MainActivity extends Activity {
                         else item.put("originalPrice","");
                         saveCatalog();
                     } catch(Exception ignored) {}
+                    updateScannedStatus();
                     if(ocrUri.equals(currentImageUri)) {
                         currentOcr=finalRecognized;
                         JSONObject saved=findByOriginal(ocrUri.toString());
