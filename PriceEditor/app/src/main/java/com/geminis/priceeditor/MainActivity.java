@@ -550,7 +550,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private String guessCurrencyPrice(String text) {    private String guessCurrencyPrice(String text) {
+    private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
         // Require the currency marker. OCR is constrained to the marker and amount.
         Pattern p=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
@@ -566,47 +566,6 @@ public final class MainActivity extends Activity {
         return "";
     }
 
-    private String guessPrice(String text) {
-        if(text==null||text.trim().isEmpty()) return "";
-        Pattern number=Pattern.compile("(?i)(?:\\$\\s*)?([0-9]{1,3}(?:[., ][0-9]{3})+|[0-9]{4,9})(?:\\s*(?:ARS|PESOS?))?");
-        Pattern excluded=Pattern.compile("(?i)\\b(talle|té|size|cod(?:igo)?|sku|ref(?:erencia)?|art(?:iculo)?|modelo|model|medida|cm|mm|composici[oó]n|algod[oó]n|elastano|poliester|nylon|licra|whatsapp|tel[eé]fono)\\b|%");
-        Pattern priceContext=Pattern.compile("(?i)(precio|oferta|promo(?:ci[oó]n)?|ahora|antes|contado|transferencia|valor|sale|únicamente|lleva)");
-        Pattern currency=Pattern.compile("(?i)\\$|\\bARS\\b|PESOS?");
-        String best="";
-        int bestScore=Integer.MIN_VALUE;
-        int candidateCount=0;
-        java.util.HashSet<String> seen=new java.util.HashSet<>();
-        String[] lines=text.split("\\r?\\n");
-        for(int lineIndex=0;lineIndex<lines.length;lineIndex++) {
-            String line=lines[lineIndex];
-            String signalContext=(lineIndex>0?lines[lineIndex-1]+" ":"")+line+
-                (lineIndex+1<lines.length?" "+lines[lineIndex+1]:"");
-            Matcher m=number.matcher(line);
-            while(m.find()) {
-                String raw=m.group();
-                String digits=raw.replaceAll("[^0-9]","");
-                if(digits.length()<4||digits.length()>9||!seen.add(digits)) continue;
-                long amount;
-                try { amount=Long.parseLong(digits); } catch(Exception ignored) { continue; }
-                if(amount<1000L||amount>999999999L) continue;
-                candidateCount++;
-                int from=Math.max(0,m.start()-28), to=Math.min(line.length(),m.end()+28);
-                String candidateContext=line.substring(from,to);
-                int score=0;
-                if(currency.matcher(raw).find()) score+=9;
-                if(currency.matcher(signalContext).find()) score+=6;
-                if(priceContext.matcher(signalContext).find()) score+=8;
-                if(raw.matches(".*[., ][0-9]{3}.*")) score+=3;
-                if(line.trim().equals(raw.trim())) score+=2;
-                if(excluded.matcher(candidateContext).find()) score-=18;
-                if(candidateContext.matches(".*[0-9]{2}[/.-][0-9]{2}[/.-][0-9]{2,4}.*")) score-=10;
-                if(digits.length()>=7) score-=1;
-                if(score>bestScore) { bestScore=score; best=digits; }
-            }
-        }
-        if(candidateCount==1&&bestScore>=0) return best;
-        return bestScore>=8?best:"";
-    }
     private void copyAssetIfMissing(String asset,File target) throws Exception {
         if(target.isFile()&&target.length()>0)return;
         InputStream in=getAssets().open(asset); FileOutputStream out=new FileOutputStream(target);
