@@ -26,6 +26,20 @@ jobs:
           packages: platform-tools
       - name: Install Android SDK packages
         run: sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
+      - name: Bundle pinned offline OCR models
+        run: |
+          set -euo pipefail
+          revision=65727574dfcd264acbb0c3e07860e4e9e9b22185
+          mkdir -p PriceEditor/app/src/main/assets/tessdata
+          for lang in spa eng; do
+            curl --fail --location --retry 3 \
+              "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${revision}/${lang}.traineddata" \
+              -o "PriceEditor/app/src/main/assets/tessdata/${lang}.traineddata"
+            test -s "PriceEditor/app/src/main/assets/tessdata/${lang}.traineddata"
+          done
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/${revision}/LICENSE" \
+            -o PriceEditor/app/src/main/assets/tessdata/LICENSE
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
