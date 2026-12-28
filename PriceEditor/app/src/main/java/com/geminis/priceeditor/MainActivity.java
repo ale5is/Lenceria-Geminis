@@ -809,8 +809,9 @@ public final class MainActivity extends Activity {
 
     private void showPriceEditorDialog() {
         JSONObject old=findByOriginal(currentImageUri.toString());
-        String original=detectedOldPrice;
-        if(original==null||original.isEmpty()) original=old==null?"":old.optString("originalPrice","");
+        String detectedOriginal=detectedOldPrice;
+        final String original=detectedOriginal==null||detectedOriginal.isEmpty()
+            ?(old==null?"":old.optString("originalPrice","")):detectedOriginal;
         String latest=old==null||old.optInt("selectedPriceIndex",0)!=selectedPriceIndex?"":old.optString("currentPrice","");
         LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
         TextView preview=new TextView(this);
