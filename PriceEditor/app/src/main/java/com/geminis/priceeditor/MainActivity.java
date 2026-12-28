@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -42,6 +43,11 @@ public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
     private Uri sourceTree, outputTree, currentImageUri;
+    private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
+    private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
+    private final ArrayList<Uri> selectedEditedUris=new ArrayList<>();
+    private int imageIndex=-1;
+    private LinearLayout screenRoot;
     private String currentName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private EditorView editor;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
@@ -51,28 +57,56 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         sourceTree=readUri("source"); outputTree=readUri("output");
         loadCatalog();
-        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(14,14,14,14); root.setBackgroundColor(Color.WHITE);
-        TextView title=new TextView(this); title.setText("PriceEditor · Lencería Géminis");
-        title.setTextSize(21); title.setTextColor(Color.rgb(55,35,50)); root.addView(title);
+        showMainMenu();
+    }
+
+    private void showMainMenu() {
+        LinearLayout root=page();
+        TextView title=heading("PriceEditor · Lencería Géminis");
+        root.addView(title);
         TextView help=new TextView(this);
-        help.setText("Elegí una carpeta de originales y otra para guardar las imágenes editadas. Los originales nunca se modifican.");
-        help.setPadding(0,6,0,8); root.addView(help);
-        editor=new EditorView(); root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
-        addButton(root,"Elegir carpeta de originales",v->chooseFolder(PICK_SOURCE_FOLDER));
-        addButton(root,"Elegir carpeta de editados",v->chooseFolder(PICK_OUTPUT_FOLDER));
-        addButton(root,"Ver imágenes de la carpeta",v->showFolderImages());
-        addButton(root,"Asignar tipo de lencería",v->chooseType());
-        addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
-        addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
-        addButton(root,"Compartir imagen editada (WhatsApp y otras apps)",v->shareEditedImage());
-        addButton(root,"Seleccionar y compartir imágenes editadas",v->chooseEditedImagesToShare());
-        addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
-        addButton(root,"Exportar planilla Excel (.xls)",v->exportSheet());
+        help.setText("Abrí una carpeta de productos. Vas a recorrer las imágenes una por una, como en WhatsApp, y editar cada precio. Al finalizar podrás revisar y compartir las imágenes editadas.");
+        help.setPadding(0,8,0,18); root.addView(help);
+        addButton(root,"Abrir carpeta de imágenes",v->chooseFolder(PICK_SOURCE_FOLDER));
+        addButton(root,"Elegir carpeta donde guardar editadas",v->chooseFolder(PICK_OUTPUT_FOLDER));
+        addButton(root,"Ver carpeta editada",v->showOutputScreen());
         setContentView(root);
     }
 
-    private interface Click { void run(View v); }
+    private LinearLayout page() {
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(14,14,14,14); root.setBackgroundColor(Color.WHITE);
+        screenRoot=root; return root;
+    }
+    private TextView heading(String value) {
+        TextView t=new TextView(this); t.setText(value); t.setTextSize(21);
+        t.setTextColor(Color.rgb(55,35,50)); return t;
+    }
+    private void showEditorScreen() {
+        LinearLayout root=page();
+        LinearLayout bar=new LinearLayout(this); bar.setOrientation(LinearLayout.HORIZONTAL);
+        Button back=new Button(this); back.setText("‹ Menú"); back.setOnClickListener(v->showMainMenu()); bar.addView(back);
+        TextView count=new TextView(this); count.setText((imageIndex+1)+" / "+sourceImages.size());
+        count.setGravity(android.view.Gravity.CENTER); count.setTextSize(18);
+        bar.addView(count,new LinearLayout.LayoutParams(0,-2,1));
+        root.addView(bar);
+        TextView swipeHint=new TextView(this); swipeHint.setText("Deslizá ← para la siguiente imagen · → para volver");
+        swipeHint.setGravity(android.view.Gravity.CENTER); swipeHint.setPadding(0,4,0,8); root.addView(swipeHint);
+        editor=new EditorView(); root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
+        TextView name=new TextView(this); name.setText(currentName); name.setGravity(android.view.Gravity.CENTER);
+        name.setPadding(0,6,0,4); root.addView(name);
+        LinearLayout actions=new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL);
+        Button type=new Button(this); type.setText("Categoría"); type.setOnClickListener(v->chooseType());
+        Button ocr=new Button(this); ocr.setText("Leer texto"); ocr.setOnClickListener(v->runOfflineOcr());
+        Button price=new Button(this); price.setText("Editar precio"); price.setOnClickListener(v->showPriceDialog());
+        actions.addView(type,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(ocr,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(price,new LinearLayout.LayoutParams(0,-2,1)); root.addView(actions);
+        addButton(root,"Finalizar y revisar carpeta editada",v->showOutputScreen());
+        setContentView(root);
+    }
+
+    private interface Click    private interface Click { void run(View v); }
     private void addButton(LinearLayout root,String label,Click click) {
         Button b=new Button(this); b.setText(label); b.setOnClickListener(v->click.run(v)); root.addView(b);
     }
@@ -104,15 +138,107 @@ public final class MainActivity extends Activity {
     private void showFolderImages() {
         DocumentFile dir=folder(sourceTree);
         if(dir==null || !dir.isDirectory()) { chooseFolder(PICK_SOURCE_FOLDER); return; }
-        ArrayList<DocumentFile> images=new ArrayList<>();
-        collectImages(dir,images);
-        if(images.isEmpty()) { toast("No encontré imágenes en esa carpeta"); return; }
-        String[] names=new String[images.size()];
-        for(int i=0;i<images.size();i++) names[i]=images.get(i).getName();
-        new AlertDialog.Builder(this).setTitle("Imágenes · "+images.size())
-            .setItems(names,(d,which)->openImage(images.get(which).getUri(),images.get(which).getName()))
-            .setNegativeButton("Cerrar",null).show();
+        sourceImages.clear(); collectImages(dir,sourceImages);
+        if(sourceImages.isEmpty()) { toast("No encontré imágenes en esa carpeta"); return; }
+        imageIndex=0;
+        openImageAt(imageIndex);
     }
+
+    private void openImageAt(int index) {
+        if(index<0||index>=sourceImages.size()) return;
+        imageIndex=index;
+        DocumentFile file=sourceImages.get(index);
+        openImage(file.getUri(),file.getName());
+        showEditorScreen();
+    }
+
+    private void moveImage(int delta) {
+        int next=imageIndex+delta;
+        if(next<0||next>=sourceImages.size()) {
+            toast(next<0?"Ya estás en la primera imagen":"Llegaste a la última imagen");
+            return;
+        }
+        openImageAt(next);
+    }
+
+    private void showOutputScreen() {
+        DocumentFile dir=folder(outputTree);
+        editedImages.clear();
+        if(dir!=null&&dir.isDirectory()) collectImages(dir,editedImages);
+        LinearLayout root=page();
+        LinearLayout top=new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL);
+        Button back=new Button(this); back.setText("‹ Menú"); back.setOnClickListener(v->showMainMenu()); top.addView(back);
+        TextView title=heading("Carpeta editada"); title.setTextSize(20);
+        top.addView(title,new LinearLayout.LayoutParams(0,-2,1)); root.addView(top);
+        TextView info=new TextView(this);
+        info.setText(editedImages.size()+" imágenes editadas · Tocá una para previsualizarla y marcá las que quieras compartir.");
+        info.setPadding(0,8,0,8); root.addView(info);
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout list=new LinearLayout(this); list.setOrientation(LinearLayout.VERTICAL);
+        selectedEditedUris.clear();
+        if(editedImages.isEmpty()) {
+            TextView empty=new TextView(this); empty.setText("Todavía no hay imágenes editadas. Volvé al menú y abrí una carpeta para comenzar.");
+            empty.setPadding(12,20,12,20); list.addView(empty);
+        }
+        for(int i=0;i<editedImages.size();i++) {
+            final DocumentFile file=editedImages.get(i);
+            LinearLayout row=new LinearLayout(this); row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setPadding(4,8,4,8);
+            ImageView thumb=new ImageView(this); thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            try { thumb.setImageBitmap(decodePreview(file.getUri(),240)); } catch(Exception ignored) {}
+            row.addView(thumb,new LinearLayout.LayoutParams(92,112));
+            LinearLayout details=new LinearLayout(this); details.setOrientation(LinearLayout.VERTICAL);
+            TextView filename=new TextView(this); filename.setText(file.getName()); filename.setTextSize(14);
+            details.addView(filename);
+            CheckBoxHolder holder=new CheckBoxHolder();
+            android.widget.CheckBox check=new android.widget.CheckBox(this); check.setText("Seleccionar para compartir");
+            check.setOnCheckedChangeListener((button,checked)->{
+                Uri u=file.getUri();
+                if(checked) { if(!selectedEditedUris.contains(u)) selectedEditedUris.add(u); }
+                else selectedEditedUris.remove(u);
+            });
+            details.addView(check);
+            Button preview=new Button(this); preview.setText("Ver imagen");
+            preview.setOnClickListener(v->previewEdited(file));
+            details.addView(preview);
+            row.addView(details,new LinearLayout.LayoutParams(0,-2,1));
+            list.addView(row);
+            View divider=new View(this); divider.setBackgroundColor(Color.LTGRAY);
+            list.addView(divider,new LinearLayout.LayoutParams(-1,1));
+        }
+        scroll.addView(list); root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+        addButton(root,"Compartir seleccionadas ("+editedImages.size()+")",v->shareImageUris(new ArrayList<>(selectedEditedUris)));
+        addButton(root,"Compartir todas las imágenes",v->{
+            ArrayList<Uri> all=new ArrayList<>(); for(DocumentFile file:editedImages) all.add(file.getUri());
+            shareImageUris(all);
+        });
+        addButton(root,"Ver Excel · exportar y abrir planilla",v->exportSheet());
+        setContentView(root);
+    }
+
+    private static final class CheckBoxHolder {}
+    private Bitmap decodePreview(Uri uri,int maxSide) throws Exception {
+        android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();
+        bounds.inJustDecodeBounds=true;
+        InputStream first=getContentResolver().openInputStream(uri);
+        if(first==null)return null;
+        try { BitmapFactory.decodeStream(first,null,bounds); } finally { first.close(); }
+        int sample=1;
+        while(Math.max(bounds.outWidth/sample,bounds.outHeight/sample)>maxSide) sample*=2;
+        android.graphics.BitmapFactory.Options opts=new android.graphics.BitmapFactory.Options(); opts.inSampleSize=sample;
+        InputStream second=getContentResolver().openInputStream(uri);
+        if(second==null)return null;
+        try { return BitmapFactory.decodeStream(second,null,opts); } finally { second.close(); }
+    }
+
+    private void previewEdited(DocumentFile file) {
+        try {
+            Bitmap b=decodePreview(file.getUri(),1200);
+            ImageView image=new ImageView(this); image.setAdjustViewBounds(true); image.setImageBitmap(b);
+            new AlertDialog.Builder(this).setTitle(file.getName()).setView(image).setPositiveButton("Cerrar",null).show();
+        } catch(Exception e) { toast("No se pudo abrir la previsualización"); }
+    }
+
     private void collectImages(DocumentFile directory,ArrayList<DocumentFile> result) {
         for(DocumentFile child:directory.listFiles()) {
             if(child.isDirectory()) collectImages(child,result);
@@ -125,6 +251,7 @@ public final class MainActivity extends Activity {
             if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
             currentImageUri=uri; currentName=name==null?"articulo":name;
             currentOcr=""; detectedOldPrice=""; currentType="Por revisar";
+            if(editor==null) editor=new EditorView();
             editor.setBitmap(b); editor.setPrice("");
             JSONObject existing=findByOriginal(uri.toString());
             if(existing!=null) {
@@ -439,14 +566,16 @@ public final class MainActivity extends Activity {
         try {
             if(request==PICK_SOURCE_FOLDER||request==PICK_OUTPUT_FOLDER) {
                 getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                if(request==PICK_SOURCE_FOLDER) { sourceTree=uri; persistUri("source",uri); }
+                if(request==PICK_SOURCE_FOLDER) { sourceTree=uri; persistUri("source",uri); showFolderImages(); }
                 else { outputTree=uri; persistUri("output",uri); }
                 toast("Carpeta guardada");
             } else if(request==EXPORT_SHEET) {
                 OutputStream out=getContentResolver().openOutputStream(uri,"w");
                 if(out==null)throw new IllegalStateException("No se pudo crear planilla");
                 try { writeExcel(out); } finally { out.close(); }
-                toast("Planilla Excel exportada");
+                toast("Planilla Excel exportada. Abriendo…");
+                try { Intent view=new Intent(Intent.ACTION_VIEW); view.setDataAndType(uri,"application/vnd.ms-excel"); view.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION); startActivity(Intent.createChooser(view,"Abrir planilla Excel")); }
+                catch(Exception ignored) { toast("La planilla quedó guardada, pero no hay una aplicación compatible para abrirla."); }
             }
         } catch(Exception e) { toast("Error: "+e.getMessage()); }
     }
@@ -483,7 +612,7 @@ public final class MainActivity extends Activity {
             if(bitmap==null||price.isEmpty())return false;
             if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=overlayRect().contains(e.getX(),e.getY());downX=e.getX();downY=e.getY();return true;}
             if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-downX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-downY)/Math.max(1,imageRect.height()),0,1-boxH);downX=e.getX();downY=e.getY();invalidate();return true;}
-            if(e.getAction()==MotionEvent.ACTION_UP){dragging=false;return true;}return true;
+            if(e.getAction()==MotionEvent.ACTION_UP){float dx=e.getX()-downX,dy=e.getY()-downY; boolean wasDragging=dragging; dragging=false; if(!wasDragging&&Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1); return true;}return true;
         }
         Bitmap renderExport(String value){
             Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(copy);
