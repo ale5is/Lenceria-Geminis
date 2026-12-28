@@ -13,6 +13,7 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
@@ -92,7 +93,9 @@ public final class MainActivity extends Activity {
         root.addView(bar);
         TextView swipeHint=new TextView(this); swipeHint.setText("Deslizá ← para la siguiente imagen · → para volver");
         swipeHint.setGravity(android.view.Gravity.CENTER); swipeHint.setPadding(0,4,0,8); root.addView(swipeHint);
-        editor=new EditorView(); root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
+        if(editor==null) editor=new EditorView();
+        if(editor.getParent() instanceof ViewGroup) ((ViewGroup)editor.getParent()).removeView(editor);
+        root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
         TextView name=new TextView(this); name.setText(currentName); name.setGravity(android.view.Gravity.CENTER);
         name.setPadding(0,6,0,4); root.addView(name);
         LinearLayout actions=new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -609,8 +612,8 @@ public final class MainActivity extends Activity {
         }
         RectF overlayRect(){float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());}
         @Override public boolean onTouchEvent(MotionEvent e){
-            if(bitmap==null||price.isEmpty())return false;
-            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=overlayRect().contains(e.getX(),e.getY());downX=e.getX();downY=e.getY();return true;}
+            if(bitmap==null)return false;
+            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());downX=e.getX();downY=e.getY();return true;}
             if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-downX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-downY)/Math.max(1,imageRect.height()),0,1-boxH);downX=e.getX();downY=e.getY();invalidate();return true;}
             if(e.getAction()==MotionEvent.ACTION_UP){float dx=e.getX()-downX,dy=e.getY()-downY; boolean wasDragging=dragging; dragging=false; if(!wasDragging&&Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1); return true;}return true;
         }
