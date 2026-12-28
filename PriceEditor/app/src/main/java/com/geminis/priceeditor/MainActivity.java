@@ -171,7 +171,8 @@ public final class MainActivity extends Activity {
                 (float)cached.optDouble("priceBoxRight",0), (float)cached.optDouble("priceBoxBottom",0));
         } else editor.clearDetectedPriceBox();
         if(cached==null||cached.optInt("priceDetectorVersion",0)<11||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
-        else updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
+        else if(cached.optBoolean("priceBoxDetected",false)) updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
+        else updateOcrStatus("Imagen ya analizada · No se detectó un precio fiable");
     }
 
     private void moveImage(int delta) {
@@ -328,36 +329,28 @@ public final class MainActivity extends Activity {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
         final Uri uri=currentImageUri;
         final String name=currentName;
-        synchronized(ocrQueued) { if(ocrQueued.contains(uri.toString())) { updateOcrStatus("Análisis en cola; se procesará automáticamente…"); return; } }
+        synchronized(ocrQueued) {
+            if(ocrQueued.contains(uri.toString())) { updateOcrStatus("Análisis en cola…"); return; }
+            ocrQueued.add(uri.toString());
+        }
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
-        final float scale=max>1800?1800f/max:1f;
+        final float scale=max>1600?1600f/max:1f;
         final Bitmap source=scale<1f
             ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
-        updateOcrStatus("Analizando esta imagen…");
-        synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) { if(ocrStatus!=null) updateOcrStatus("Análisis en cola; se procesará automáticamente…"); return; } }
+        updateOcrStatus("Analizando una vez…");
         ocrExecutor.execute(()->{
-            int attempt=0;
-            boolean found=false;
-            while(!found&&!isFinishing()) {
-                Bitmap copy=null;
-                try {
-                    int width=source.getWidth(),height=source.getHeight();
-                    copy=source.copy(Bitmap.Config.ARGB_8888,false);
-                    found=performOfflineOcr(uri,name,copy,attempt++);
-                    copy=null;
-                } catch(Exception e) {
-                    android.util.Log.w("PriceEditorOCR","Reintento manual",e);
-                } finally {
-                    if(copy!=null&&!copy.isRecycled()) copy.recycle();
-                }
-                if(!found) try { Thread.sleep(Math.min(5000,700L+attempt*300L)); }
-                    catch(InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            try {
+                performOfflineOcr(uri,name,source);
+            } catch(Exception e) {
+                if(!source.isRecycled()) source.recycle();
+                android.util.Log.w("PriceEditorOCR","Análisis de imagen fallido",e);
+                runOnUiThread(()->updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente."));
+            } finally {
+                synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
             }
-            if(!source.isRecycled()) source.recycle();
-            synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
         });
     }
 
@@ -490,7 +483,7 @@ public final class MainActivity extends Activity {
                 if(line==null||bounds==null||bounds.isEmpty()) continue;
                 String candidate=guessCurrencyPrice(line);
                 float confidence=iterator.confidence(lineLevel);
-                if(!candidate.isEmpty()&&confidence>bestConfidence) {
+                if(!candidate.isEmpty()&&(bestLine==null||confidence>bestConfidence)) {
                     bestPrice=candidate;
                     bestLine=new Rect(bounds);
                     bestConfidence=confidence;
@@ -557,66 +550,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private Bitmap makeOcrContrast(Bitmap input) {
-        int width=input.getWidth(), height=input.getHeight();
-        int count=width*height;
-        int[] pixels=new int[count];
-        input.getPixels(pixels,0,width,0,0,width,height);
-        int[] histogram=new int[256];
-        int[] gray=new int[count];
-        for(int i=0;i<count;i++) {
-            int c=pixels[i];
-            int value=(Color.red(c)*299+Color.green(c)*587+Color.blue(c)*114)/1000;
-            gray[i]=value;
-            histogram[value]++;
-        }
-        long total=0;
-        for(int i=0;i<256;i++) total+=(long)i*histogram[i];
-        long sum=0;
-        int threshold=127;
-        double best=-1;
-        int backgroundBright=0;
-        for(int i=0;i<256;i++) {
-            backgroundBright+=histogram[i];
-            if(backgroundBright==0) continue;
-            int backgroundDark=count-backgroundBright;
-            if(backgroundDark==0) break;
-            sum+=(long)i*histogram[i];
-            double meanA=sum/(double)backgroundBright;
-            double meanB=(total-sum)/(double)backgroundDark;
-            double variance=(double)backgroundBright*backgroundDark*(meanA-meanB)*(meanA-meanB);
-            if(variance>best) { best=variance; threshold=i; }
-        }
-        boolean brightBackground=false;
-        int below=0;
-        for(int i=0;i<threshold;i++) below+=histogram[i];
-        brightBackground=below<count/2;
-        for(int i=0;i<count;i++) {
-            boolean bright=gray[i]>=threshold;
-            int v=(bright==brightBackground)?255:0;
-            pixels[i]=Color.rgb(v,v,v);
-        }
-        Bitmap output=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
-        output.setPixels(pixels,0,width,0,0,width,height);
-        return output;
-    }
-
-    private String mergeOcrText(String first,String second) {
-        java.util.LinkedHashMap<String,String> lines=new java.util.LinkedHashMap<>();
-        String combined=(first==null?"":first)+"\n"+(second==null?"":second);
-        for(String line:combined.split("\\r?\\n")) {
-            String clean=line.trim();
-            if(!clean.isEmpty()) lines.put(clean.toLowerCase(Locale.ROOT),clean);
-        }
-        StringBuilder out=new StringBuilder();
-        for(String line:lines.values()) {
-            if(out.length()>0) out.append('\n');
-            out.append(line);
-        }
-        return out.toString();
-    }
-
-    private String guessCurrencyPrice(String text) {
+    private String guessCurrencyPrice(String text) {    private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
         // Require the currency marker. OCR is constrained to the marker and amount.
         Pattern p=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
@@ -698,7 +632,7 @@ public final class MainActivity extends Activity {
 
     private void showPriceDialog() {
         if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
-        if(!editor.hasDetectedPriceBox) { toast("Primero hay que localizar automáticamente el precio. Esperá a que termine el OCR."); runOfflineOcr(); return; }
+        if(!editor.hasDetectedPriceBox) { toast("No se detectó un precio fiable en esta imagen. No voy a cubrir una zona al azar."); return; }
         JSONObject old=findByOriginal(currentImageUri.toString());
         String original=old==null?detectedOldPrice:old.optString("originalPrice",detectedOldPrice);
         String latest=old==null?"":old.optString("currentPrice","");
