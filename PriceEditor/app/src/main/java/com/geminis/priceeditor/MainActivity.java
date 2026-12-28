@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         if(index<0||index>=sourceImages.size()) return;
         imageIndex=index;
         DocumentFile file=sourceImages.get(index);
-        openImage(file.getUri(),file.getName());
+        if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
     }
 
@@ -246,7 +246,7 @@ public final class MainActivity extends Activity {
             else if(child.isFile() && child.getType()!=null && child.getType().startsWith("image/")) result.add(child);
         }
     }
-    private void openImage(Uri uri,String name) {
+    private boolean openImage(Uri uri,String name) {
         try {
             Bitmap b=decode(uri);
             if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
@@ -261,7 +261,8 @@ public final class MainActivity extends Activity {
                 currentType=existing.optString("type","Por revisar");
                 editor.setPrice(existing.optString("currentPrice",""));
             }
-        } catch(Exception e) { toast("Error al abrir: "+e.getMessage()); }
+            return true;
+        } catch(Exception e) { toast("Error al abrir: "+e.getMessage()); return false; }
     }
     private Bitmap decode(Uri uri) throws Exception {
         BitmapFactory.Options bounds=new BitmapFactory.Options();
@@ -286,8 +287,14 @@ public final class MainActivity extends Activity {
     }
 
     private void runOfflineOcr() {
-        if(editor.bitmap==null) { toast("Primero abrí una imagen"); return; }
-        final Bitmap source=editor.bitmap;
+        if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
+        final Uri ocrUri=currentImageUri;
+        final Bitmap displayed=editor.bitmap;
+        final int max=Math.max(displayed.getWidth(),displayed.getHeight());
+        final float scale=max>1400?1400f/max:1f;
+        final Bitmap source=Bitmap.createScaledBitmap(displayed,
+            Math.max(1,Math.round(displayed.getWidth()*scale)),
+            Math.max(1,Math.round(displayed.getHeight()*scale)),true);
         toast("OCR local en ejecución…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=new TessBaseAPI();
@@ -296,22 +303,30 @@ public final class MainActivity extends Activity {
                 if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
                 copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
                 copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
-                Bitmap input=source;
-                int max=Math.max(source.getWidth(),source.getHeight());
-                if(max>1400) { float s=1400f/max; input=Bitmap.createScaledBitmap(source,Math.max(1,Math.round(source.getWidth()*s)),Math.max(1,Math.round(source.getHeight()*s)),true); }
                 if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
-                api.setImage(input); String text=api.getUTF8Text();
-                if(input!=source) input.recycle();
-                String price=guessPrice(text==null?"":text);
+                api.setImage(source); String text=api.getUTF8Text();
+                String recognized=text==null?"":text;
+                String price=guessPrice(recognized);
                 runOnUiThread(()->{
-                    currentOcr=text==null?"":text; detectedOldPrice=price;
-                    JSONObject item=currentImageUri==null?null:findByOriginal(currentImageUri.toString());
-                    if(item!=null) { try { item.put("ocr",currentOcr); if(item.optString("originalPrice","").isEmpty()) item.put("originalPrice",price); saveCatalog(); } catch(Exception ignored){} }
-                    TextView tv=new TextView(this); tv.setText(currentOcr.isEmpty()?"No se detectó texto.":currentOcr); tv.setTextIsSelectable(true); tv.setPadding(18,12,18,12);
-                    new AlertDialog.Builder(this).setTitle("Texto reconocido · offline").setView(tv).setPositiveButton("Cerrar",null).show();
+                    JSONObject item=findByOriginal(ocrUri.toString());
+                    if(item!=null) {
+                        try {
+                            item.put("ocr",recognized);
+                            if(item.optString("originalPrice","").isEmpty()) item.put("originalPrice",price);
+                            saveCatalog();
+                        } catch(Exception ignored) {}
+                    }
+                    if(ocrUri.equals(currentImageUri)) {
+                        currentOcr=recognized; detectedOldPrice=price;
+                        TextView tv=new TextView(this);
+                        tv.setText(recognized.isEmpty()?"No se detectó texto.":recognized);
+                        tv.setTextIsSelectable(true); tv.setPadding(18,12,18,12);
+                        new AlertDialog.Builder(this).setTitle("Texto reconocido · offline").setView(tv)
+                            .setPositiveButton("Cerrar",null).show();
+                    } else toast("OCR terminado para "+(item==null?"la imagen anterior":item.optString("name","la imagen anterior")));
                 });
             } catch(Exception e) { runOnUiThread(()->toast("OCR: "+e.getMessage())); }
-            finally { api.recycle(); }
+            finally { api.recycle(); if(source!=displayed&&!source.isRecycled()) source.recycle(); }
         });
     }
     private String guessPrice(String text) {
