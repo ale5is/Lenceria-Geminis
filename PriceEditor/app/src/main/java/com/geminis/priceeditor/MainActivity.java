@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
         JSONObject cached=findByOriginal(currentImageUri.toString());
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<4 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<5 || cached.optString("originalPrice","").isEmpty()) runOfflineOcr();
         else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
@@ -361,6 +361,53 @@ public final class MainActivity extends Activity {
                 }
                 String recognized=mergeOcrText(sparse,mergeOcrText(block,zones.toString()));
                 String price=guessPrice(recognized);
+
+                // Fallback only when no price was found: scan a 3x3 overlapping grid.
+                // Small price labels can be diluted inside a large corner crop.
+                if(price.isEmpty()) {
+                    int tileW=Math.max(1,Math.round(w*0.48f));
+                    int tileH=Math.max(1,Math.round(h*0.42f));
+                    int stepX=Math.max(1,(w-tileW)/2);
+                    int stepY=Math.max(1,(h-tileH)/2);
+                    StringBuilder fallback=new StringBuilder();
+                    for(int gy=0;gy<3;gy++) {
+                        for(int gx=0;gx<3;gx++) {
+                            int left=Math.min(w-tileW,gx*stepX);
+                            int top=Math.min(h-tileH,gy*stepY);
+                            Bitmap tile=null, enlarged=null;
+                            try {
+                                tile=Bitmap.createBitmap(source,left,top,tileW,tileH);
+                                float factor=Math.min(2.5f,1400f/Math.max(tileW,tileH));
+                                if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
+                                    Math.max(1,Math.round(tileW*factor)),
+                                    Math.max(1,Math.round(tileH*factor)),true);
+                                Bitmap input=enlarged==null?tile:enlarged;
+                                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                                api.setImage(input);
+                                String autoText=api.getUTF8Text();
+                                if(autoText!=null&&!autoText.trim().isEmpty()) fallback.append('\n').append(autoText);
+                                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                                api.setImage(input);
+                                String sparseText=api.getUTF8Text();
+                                if(sparseText!=null&&!sparseText.trim().isEmpty()) fallback.append('\n').append(sparseText);
+                                Bitmap contrast=makeOcrContrast(input);
+                                try {
+                                    api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                                    api.setImage(contrast);
+                                    String enhancedText=api.getUTF8Text();
+                                    if(enhancedText!=null&&!enhancedText.trim().isEmpty()) fallback.append('\n').append(enhancedText);
+                                } finally {
+                                    if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
+                                }
+                            } finally {
+                                if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
+                                if(tile!=null&&!tile.isRecycled()) tile.recycle();
+                            }
+                        }
+                    }
+                    recognized=mergeOcrText(recognized,fallback.toString());
+                    price=guessPrice(recognized);
+                }
                 runOnUiThread(()->{
                     JSONObject item=findByOriginal(ocrUri.toString());
                     try {
@@ -374,7 +421,7 @@ public final class MainActivity extends Activity {
                             catalog.add(item);
                         }
                         item.put("ocr",recognized);
-                        item.put("priceDetectorVersion",4);
+                        item.put("priceDetectorVersion",5);
                         if(!price.isEmpty()) item.put("originalPrice",price);
                         else item.put("originalPrice","");
                         saveCatalog();
