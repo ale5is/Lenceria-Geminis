@@ -299,7 +299,8 @@ public final class MainActivity extends Activity {
         final String ocrName=currentName;
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
-        final float scale=max>1400?1400f/max:1f;
+        // Preserve more detail for small price labels while keeping memory bounded.
+        final float scale=max>1800?1800f/max:1f;
         final Bitmap source=scale<1f
             ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
@@ -313,8 +314,14 @@ public final class MainActivity extends Activity {
                 copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
                 copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
                 if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
-                api.setImage(source); String text=api.getUTF8Text();
-                String recognized=text==null?"":text;
+                api.setVariable("preserve_interword_spaces","1");
+                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                api.setImage(source);
+                String sparse=api.getUTF8Text();
+                api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                api.setImage(source);
+                String block=api.getUTF8Text();
+                String recognized=mergeOcrText(sparse,block);
                 String price=guessPrice(recognized);
                 runOnUiThread(()->{
                     JSONObject item=findByOriginal(ocrUri.toString());
@@ -347,11 +354,57 @@ public final class MainActivity extends Activity {
             finally { api.recycle(); if(source!=displayed&&!source.isRecycled()) source.recycle(); }
         });
     }
+    private String mergeOcrText(String first,String second) {
+        java.util.LinkedHashMap<String,String> lines=new java.util.LinkedHashMap<>();
+        String combined=(first==null?"":first)+"\\n"+(second==null?"":second);
+        for(String line:combined.split("\\r?\\n")) {
+            String clean=line.trim();
+            if(!clean.isEmpty()) lines.put(clean.toLowerCase(Locale.ROOT),clean);
+        }
+        StringBuilder out=new StringBuilder();
+        for(String line:lines.values()) {
+            if(out.length()>0) out.append('\\n');
+            out.append(line);
+        }
+        return out.toString();
+    }
+
     private String guessPrice(String text) {
-        Matcher m=Pattern.compile("(?i)(?:\\$\\s*)?([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]{3,})(?:\\s*(?:ARS| pesos))?").matcher(text);
+        if(text==null||text.trim().isEmpty()) return "";
+        Pattern number=Pattern.compile("(?i)(?:\\$\\s*)?([0-9]{1,3}(?:[. ,][0-9]{3})+|[0-9]{4,9})(?:\\s*(?:ARS|PESOS?))?");
+        Pattern excluded=Pattern.compile("(?i)\\b(talle|t\u00e9|size|cod(?:igo)?|sku|ref(?:erencia)?|art(?:iculo)?|modelo|model|medida|cm|mm|composici[o\u00f3]n|algod[o\u00f3]n|elastano|poliester|nylon|licra|%|whatsapp|tel[e\u00e9]fono)\\b");
+        Pattern priceContext=Pattern.compile("(?i)(precio|oferta|promo(?:ci[o\u00f3]n)?|ahora|antes|contado|transferencia|valor|sale|\u00fanicamente|lleva)");
+        Pattern currency=Pattern.compile("(?i)\\$|\\bARS\\b|PESOS?");
         String best="";
-        while(m.find()) { String v=m.group(); if(v.length()>best.length()) best=v.trim(); }
-        return best;
+        int bestScore=Integer.MIN_VALUE;
+        int candidateCount=0;
+        java.util.HashSet<String> seen=new java.util.HashSet<>();
+        String[] lines=text.split("\\r?\\n");
+        for(String line:lines) {
+            Matcher m=number.matcher(line);
+            while(m.find()) {
+                String raw=m.group();
+                String digits=raw.replaceAll("[^0-9]","");
+                if(digits.length()<4||digits.length()>9||!seen.add(digits)) continue;
+                long amount;
+                try { amount=Long.parseLong(digits); } catch(Exception ignored) { continue; }
+                if(amount<1000L||amount>999999999L) continue;
+                candidateCount++;
+                int score=0;
+                if(currency.matcher(line).find()) score+=8;
+                if(priceContext.matcher(line).find()) score+=7;
+                if(raw.matches(".*[., ]+[0-9]{3}.*")) score+=3;
+                if(line.trim().equals(raw.trim())) score+=2;
+                if(excluded.matcher(line).find()) score-=15;
+                if(line.matches(".*[0-9]{2}[/.-][0-9]{2}[/.-][0-9]{2,4}.*")) score-=10;
+                if(digits.length()>=7) score-=1;
+                if(score>bestScore) { bestScore=score; best=digits; }
+            }
+        }
+        // A single plausible amount can be suggested without a currency label.
+        // If several unrelated numbers exist, require explicit price context.
+        if(candidateCount==1&&bestScore>=0) return best;
+        return bestScore>=7?best:"";
     }
     private void copyAssetIfMissing(String asset,File target) throws Exception {
         if(target.isFile()&&target.length()>0)return;
