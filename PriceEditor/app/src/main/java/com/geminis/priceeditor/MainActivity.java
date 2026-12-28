@@ -109,7 +109,7 @@ public final class MainActivity extends Activity {
         setContentView(root);
     }
 
-    private interface Click    private interface Click { void run(View v); }
+    private interface Click { void run(View v); }
     private void addButton(LinearLayout root,String label,Click click) {
         Button b=new Button(this); b.setText(label); b.setOnClickListener(v->click.run(v)); root.addView(b);
     }
@@ -264,9 +264,21 @@ public final class MainActivity extends Activity {
         } catch(Exception e) { toast("Error al abrir: "+e.getMessage()); }
     }
     private Bitmap decode(Uri uri) throws Exception {
-        InputStream in=getContentResolver().openInputStream(uri);
-        if(in==null) return null;
-        try { return BitmapFactory.decodeStream(in); } finally { in.close(); }
+        BitmapFactory.Options bounds=new BitmapFactory.Options();
+        bounds.inJustDecodeBounds=true;
+        InputStream first=getContentResolver().openInputStream(uri);
+        if(first==null) return null;
+        try { BitmapFactory.decodeStream(first,null,bounds); } finally { first.close(); }
+        if(bounds.outWidth<=0||bounds.outHeight<=0) return null;
+        // Keep editing memory bounded on Android 5 devices with 1 GB RAM.
+        int sample=1, maxSide=2800;
+        while(Math.max(bounds.outWidth/sample,bounds.outHeight/sample)>maxSide) sample*=2;
+        BitmapFactory.Options options=new BitmapFactory.Options();
+        options.inSampleSize=sample;
+        options.inPreferredConfig=Bitmap.Config.ARGB_8888;
+        InputStream second=getContentResolver().openInputStream(uri);
+        if(second==null) return null;
+        try { return BitmapFactory.decodeStream(second,null,options); } finally { second.close(); }
     }
     private JSONObject findByOriginal(String uri) {
         for(JSONObject o:catalog) if(uri.equals(o.optString("originalUri"))) return o;
@@ -580,16 +592,16 @@ public final class MainActivity extends Activity {
             }
         } catch(Exception e) { toast("Error: "+e.getMessage()); }
     }
-    @Override protected void onDestroy() { ocrExecutor.shutdownNow(); super.onDestroy(); }
+    @Override protected void onDestroy() { ocrExecutor.shutdownNow(); if(editor!=null&&editor.bitmap!=null&&!editor.bitmap.isRecycled()) editor.bitmap.recycle(); super.onDestroy(); }
 
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
-        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,downX,downY;
+        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,downX,downY,startX,startY,lastX,lastY;
         final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         final Paint boxPaint=new Paint(Paint.ANTI_ALIAS_FLAG),textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF imageRect=new RectF(); boolean dragging;
         EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
-        void setBitmap(Bitmap b){bitmap=b;invalidate();}
+        void setBitmap(Bitmap b){Bitmap previous=bitmap;bitmap=b;if(previous!=null&&previous!=b&&!previous.isRecycled())previous.recycle();invalidate();}
         void setPrice(String p){price=p;invalidate();}
         void calculateRect(){
             if(bitmap==null)return;
@@ -611,9 +623,9 @@ public final class MainActivity extends Activity {
         RectF overlayRect(){float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());}
         @Override public boolean onTouchEvent(MotionEvent e){
             if(bitmap==null)return false;
-            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());downX=e.getX();downY=e.getY();return true;}
-            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-downX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-downY)/Math.max(1,imageRect.height()),0,1-boxH);downX=e.getX();downY=e.getY();invalidate();return true;}
-            if(e.getAction()==MotionEvent.ACTION_UP){float dx=e.getX()-downX,dy=e.getY()-downY; boolean wasDragging=dragging; dragging=false; if(!wasDragging&&Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1); return true;}return true;
+            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());startX=downX=lastX=e.getX();startY=downY=lastY=e.getY();return true;}
+            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-lastX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-lastY)/Math.max(1,imageRect.height()),0,1-boxH);lastX=e.getX();lastY=e.getY();invalidate();return true;}
+            if(e.getAction()==MotionEvent.ACTION_UP){float dx=e.getX()-startX,dy=e.getY()-startY; boolean wasDragging=dragging; dragging=false; if(!wasDragging&&Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1); return true;}return true;
         }
         Bitmap renderExport(String value){
             Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(copy);
