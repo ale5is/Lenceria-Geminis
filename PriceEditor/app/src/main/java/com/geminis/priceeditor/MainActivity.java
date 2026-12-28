@@ -37,8 +37,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipOutputStream;
 
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
@@ -68,7 +66,7 @@ public final class MainActivity extends Activity {
         addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
         addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
         addButton(root,"Compartir imagen editada (WhatsApp y otras apps)",v->shareEditedImage());
-        addButton(root,"Compartir toda la carpeta editada (.zip)",v->shareEditedFolder());
+        addButton(root,"Seleccionar y compartir imágenes editadas",v->chooseEditedImagesToShare());
         addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
         addButton(root,"Exportar planilla Excel (.xls)",v->exportSheet());
         setContentView(root);
@@ -272,44 +270,51 @@ public final class MainActivity extends Activity {
             field.setSelection(field.getText().length());
         } catch(Exception e) { toast("No se pudo calcular el nuevo precio"); }
     }
-    private void shareEditedFolder() {
+    private void chooseEditedImagesToShare() {
         DocumentFile dir=folder(outputTree);
         if(dir==null||!dir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
-        ArrayList<DocumentFile> images=new ArrayList<>();
-        collectImages(dir,images);
-        if(images.isEmpty()) { toast("La carpeta de editados todavía no tiene imágenes"); return; }
+        ArrayList<DocumentFile> files=new ArrayList<>();
+        collectImages(dir,files);
+        if(files.isEmpty()) { toast("La carpeta de editados todavía no tiene imágenes"); return; }
+        String[] labels=new String[files.size()];
+        boolean[] checked=new boolean[files.size()];
+        for(int i=0;i<files.size();i++) labels[i]=files.get(i).getName()==null?"Imagen "+(i+1):files.get(i).getName();
+        new AlertDialog.Builder(this).setTitle("Elegí las imágenes para compartir")
+            .setMultiChoiceItems(labels,checked,(dialog,which,isChecked)->checked[which]=isChecked)
+            .setPositiveButton("Compartir seleccionadas",(dialog,which)->{
+                ArrayList<Uri> selected=new ArrayList<>();
+                for(int i=0;i<files.size();i++) if(checked[i]) selected.add(files.get(i).getUri());
+                shareImageUris(selected);
+            })
+            .setNeutralButton("Compartir todas",(dialog,which)->{
+                ArrayList<Uri> all=new ArrayList<>();
+                for(DocumentFile file:files) all.add(file.getUri());
+                shareImageUris(all);
+            })
+            .setNegativeButton("Cancelar",null).show();
+    }
+
+    private void shareImageUris(ArrayList<Uri> uris) {
+        if(uris==null||uris.isEmpty()) { toast("Seleccioná al menos una imagen"); return; }
         try {
-            String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
-            DocumentFile archive=dir.createFile("application/zip","Lenceria-Geminis-editados-"+stamp+".zip");
-            if(archive==null) throw new IllegalStateException("No se pudo crear el ZIP en la carpeta de editados");
-            OutputStream raw=getContentResolver().openOutputStream(archive.getUri(),"w");
-            if(raw==null) throw new IllegalStateException("No se pudo escribir el ZIP");
-            try {
-                ZipOutputStream zip=new ZipOutputStream(raw);
-                byte[] buffer=new byte[8192];
-                for(DocumentFile image:images) {
-                    InputStream in=getContentResolver().openInputStream(image.getUri());
-                    if(in==null) continue;
-                    String name=image.getName()==null?"imagen.png":image.getName();
-                    zip.putNextEntry(new ZipEntry(name));
-                    int count;
-                    try { while((count=in.read(buffer))!=-1) zip.write(buffer,0,count); }
-                    finally { in.close(); }
-                    zip.closeEntry();
-                }
-                zip.finish();
-                zip.flush();
-            } finally { raw.close(); }
-            Intent send=new Intent(Intent.ACTION_SEND);
-            send.setType("application/zip");
-            send.putExtra(Intent.EXTRA_STREAM,archive.getUri());
-            send.putExtra(Intent.EXTRA_SUBJECT,"Lencería Géminis · imágenes editadas");
-            send.putExtra(Intent.EXTRA_TEXT,"Imágenes editadas ("+images.size()+")");
-            send.setClipData(android.content.ClipData.newUri(getContentResolver(),"Carpeta editada comprimida",archive.getUri()));
+            Intent send;
+            if(uris.size()==1) {
+                send=new Intent(Intent.ACTION_SEND);
+                send.setType("image/*");
+                send.putExtra(Intent.EXTRA_STREAM,uris.get(0));
+                send.setClipData(android.content.ClipData.newUri(getContentResolver(),"Imagen editada",uris.get(0)));
+            } else {
+                send=new Intent(Intent.ACTION_SEND_MULTIPLE);
+                send.setType("image/*");
+                send.putParcelableArrayListExtra(Intent.EXTRA_STREAM,uris);
+                android.content.ClipData clip=android.content.ClipData.newUri(getContentResolver(),"Imágenes editadas",uris.get(0));
+                for(int i=1;i<uris.size();i++) clip.addItem(new android.content.ClipData.Item(uris.get(i)));
+                send.setClipData(clip);
+            }
             send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            startActivity(Intent.createChooser(send,"Enviar carpeta editada como ZIP"));
+            startActivity(Intent.createChooser(send,uris.size()==1?"Compartir imagen":"Compartir "+uris.size()+" imágenes"));
         } catch(Exception e) {
-            toast("No se pudo preparar el ZIP: "+e.getMessage());
+            toast("No se pudo abrir el menú para compartir: "+e.getMessage());
         }
     }
 
