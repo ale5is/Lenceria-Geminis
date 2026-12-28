@@ -991,19 +991,89 @@ public final class MainActivity extends Activity {
 
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
+        Bitmap backgroundPatch;
         float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,downX,downY,startX,startY,lastX,lastY;
         boolean hasDetectedPriceBox=false;
         final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
-        final Paint boxPaint=new Paint(Paint.ANTI_ALIAS_FLAG),textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final Paint textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
         final RectF imageRect=new RectF(); boolean dragging;
         EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
-        void setBitmap(Bitmap b){Bitmap previous=bitmap;bitmap=b;if(previous!=null&&previous!=b&&!previous.isRecycled())previous.recycle();invalidate();}
+        void setBitmap(Bitmap b){
+            Bitmap previous=bitmap; bitmap=b;
+            recyclePatch();
+            if(previous!=null&&previous!=b&&!previous.isRecycled()) previous.recycle();
+            hasDetectedPriceBox=false; invalidate();
+        }
         void setPrice(String p){price=p;invalidate();}
-        void clearDetectedPriceBox(){hasDetectedPriceBox=false;invalidate();}
+        void recyclePatch(){
+            if(backgroundPatch!=null&&!backgroundPatch.isRecycled()) backgroundPatch.recycle();
+            backgroundPatch=null;
+        }
+        void clearDetectedPriceBox(){
+            hasDetectedPriceBox=false; recyclePatch(); invalidate();
+        }
         void setDetectedPriceBox(float left,float top,float right,float bottom){
             left=clamp(left,0f,1f); top=clamp(top,0f,1f); right=clamp(right,0f,1f); bottom=clamp(bottom,0f,1f);
             if(right<=left||bottom<=top){clearDetectedPriceBox();return;}
-            boxX=left; boxY=top; boxW=right-left; boxH=bottom-top; hasDetectedPriceBox=true; invalidate();
+            boxX=left; boxY=top; boxW=right-left; boxH=bottom-top;
+            hasDetectedPriceBox=true; rebuildBackgroundPatch(); invalidate();
+        }
+        void rebuildBackgroundPatch(){
+            recyclePatch();
+            if(bitmap==null||!hasDetectedPriceBox) return;
+            int left=Math.max(0,(int)Math.floor(boxX*bitmap.getWidth()));
+            int top=Math.max(0,(int)Math.floor(boxY*bitmap.getHeight()));
+            int right=Math.min(bitmap.getWidth(),(int)Math.ceil((boxX+boxW)*bitmap.getWidth()));
+            int bottom=Math.min(bitmap.getHeight(),(int)Math.ceil((boxY+boxH)*bitmap.getHeight()));
+            int width=right-left,height=bottom-top;
+            if(width<2||height<2) return;
+            int[] topEdge=new int[width],bottomEdge=new int[width];
+            int[] leftEdge=new int[height],rightEdge=new int[height];
+            for(int x=0;x<width;x++){
+                topEdge[x]=sampleVertical(bitmap,left+x,top-1,-1);
+                bottomEdge[x]=sampleVertical(bitmap,left+x,bottom,1);
+            }
+            for(int y=0;y<height;y++){
+                leftEdge[y]=sampleHorizontal(bitmap,left-1,top+y,-1);
+                rightEdge[y]=sampleHorizontal(bitmap,right,top+y,1);
+            }
+            int[] pixels=new int[width*height];
+            for(int y=0;y<height;y++){
+                float fy=(y+1f)/(height+1f);
+                for(int x=0;x<width;x++){
+                    float fx=(x+1f)/(width+1f);
+                    int vertical=blend(topEdge[x],bottomEdge[x],fy);
+                    int horizontal=blend(leftEdge[y],rightEdge[y],fx);
+                    pixels[y*width+x]=blend(vertical,horizontal,0.5f);
+                }
+            }
+            backgroundPatch=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+            backgroundPatch.setPixels(pixels,0,width,0,0,width,height);
+        }
+        int sampleVertical(Bitmap source,int x,int y,int step){
+            long red=0,green=0,blue=0;
+            for(int i=0;i<3;i++){
+                int sy=Math.max(0,Math.min(source.getHeight()-1,y+i*step));
+                int color=source.getPixel(Math.max(0,Math.min(source.getWidth()-1,x)),sy);
+                red+=Color.red(color); green+=Color.green(color); blue+=Color.blue(color);
+            }
+            return Color.rgb((int)(red/3),(int)(green/3),(int)(blue/3));
+        }
+        int sampleHorizontal(Bitmap source,int x,int y,int step){
+            long red=0,green=0,blue=0;
+            for(int i=0;i<3;i++){
+                int sx=Math.max(0,Math.min(source.getWidth()-1,x+i*step));
+                int color=source.getPixel(sx,Math.max(0,Math.min(source.getHeight()-1,y)));
+                red+=Color.red(color); green+=Color.green(color); blue+=Color.blue(color);
+            }
+            return Color.rgb((int)(red/3),(int)(green/3),(int)(blue/3));
+        }
+        int blend(int a,int b,float amount){
+            amount=Math.max(0f,Math.min(1f,amount));
+            return Color.rgb(
+                Math.round(Color.red(a)+(Color.red(b)-Color.red(a))*amount),
+                Math.round(Color.green(a)+(Color.green(b)-Color.green(a))*amount),
+                Math.round(Color.blue(a)+(Color.blue(b)-Color.blue(a))*amount));
         }
         void calculateRect(){
             if(bitmap==null)return;
@@ -1011,31 +1081,78 @@ public final class MainActivity extends Activity {
             float w=bitmap.getWidth()*scale,h=bitmap.getHeight()*scale;
             imageRect.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);
         }
+        RectF overlayRect(){
+            float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();
+            return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());
+        }
+        void drawPriceText(Canvas canvas,RectF rect,String value){
+            if(value==null||value.isEmpty()||backgroundPatch==null)return;
+            long luminance=0; int samples=0;
+            int stepX=Math.max(1,backgroundPatch.getWidth()/8),stepY=Math.max(1,backgroundPatch.getHeight()/6);
+            for(int y=0;y<backgroundPatch.getHeight();y+=stepY){
+                for(int x=0;x<backgroundPatch.getWidth();x+=stepX){
+                    int color=backgroundPatch.getPixel(x,y);
+                    luminance+=Color.red(color)*299L+Color.green(color)*587L+Color.blue(color)*114L;
+                    samples++;
+                }
+            }
+            int average=samples==0?255:(int)(luminance/(samples*1000L));
+            textPaint.setColor(average<145?Color.WHITE:Color.BLACK);
+            textPaint.setTextAlign(Paint.Align.CENTER);
+            textPaint.setTypeface(android.graphics.Typeface.create("sans-serif",android.graphics.Typeface.BOLD));
+            float size=Math.max(8f,rect.height()*.76f);
+            textPaint.setTextSize(size);
+            float available=rect.width()*.90f;
+            float measured=textPaint.measureText(value);
+            if(measured>available&&measured>0) size=Math.max(7f,size*available/measured);
+            textPaint.setTextSize(size);
+            canvas.drawText(value,rect.centerX(),rect.centerY()-(textPaint.ascent()+textPaint.descent())/2f,textPaint);
+        }
         @Override protected void onDraw(Canvas c){
-            super.onDraw(c);c.drawColor(Color.rgb(244,242,244));
-            if(bitmap==null){textPaint.setColor(Color.DKGRAY);textPaint.setTextSize(16);c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint);return;}
-            calculateRect();c.drawBitmap(bitmap,null,imageRect,imagePaint);
-            if(!price.isEmpty()&&hasDetectedPriceBox){
-                RectF r=overlayRect();boxPaint.setStyle(Paint.Style.FILL);boxPaint.setColor(Color.WHITE);c.drawRect(r,boxPaint);
-                boxPaint.setStyle(Paint.Style.STROKE);boxPaint.setColor(Color.rgb(180,30,70));boxPaint.setStrokeWidth(2);c.drawRect(r,boxPaint);
-                textPaint.setColor(Color.BLACK);textPaint.setTextAlign(Paint.Align.CENTER);textPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-                textPaint.setTextSize(Math.max(12,r.height()*.62f));c.drawText(price,r.centerX(),r.centerY()-(textPaint.ascent()+textPaint.descent())/2,textPaint);
+            super.onDraw(c); c.drawColor(Color.rgb(244,242,244));
+            if(bitmap==null){
+                textPaint.setColor(Color.DKGRAY); textPaint.setTextSize(16);
+                c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint); return;
+            }
+            calculateRect(); c.drawBitmap(bitmap,null,imageRect,imagePaint);
+            if(!price.isEmpty()&&hasDetectedPriceBox&&backgroundPatch!=null){
+                RectF rect=overlayRect();
+                c.drawBitmap(backgroundPatch,null,rect,imagePaint);
+                drawPriceText(c,rect,price);
             }
         }
-        RectF overlayRect(){float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());}
         @Override public boolean onTouchEvent(MotionEvent e){
             if(bitmap==null)return false;
-            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());startX=downX=lastX=e.getX();startY=downY=lastY=e.getY();return true;}
-            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-lastX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-lastY)/Math.max(1,imageRect.height()),0,1-boxH);lastX=e.getX();lastY=e.getY();invalidate();return true;}
-            if(e.getAction()==MotionEvent.ACTION_UP){float dx=e.getX()-startX,dy=e.getY()-startY; boolean wasDragging=dragging; dragging=false; if(!wasDragging&&Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1); return true;}return true;
+            if(e.getAction()==MotionEvent.ACTION_DOWN){
+                dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());
+                startX=downX=lastX=e.getX(); startY=downY=lastY=e.getY(); return true;
+            }
+            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){
+                boxX=clamp(boxX+(e.getX()-lastX)/Math.max(1,imageRect.width()),0,1-boxW);
+                boxY=clamp(boxY+(e.getY()-lastY)/Math.max(1,imageRect.height()),0,1-boxH);
+                lastX=e.getX(); lastY=e.getY(); invalidate(); return true;
+            }
+            if(e.getAction()==MotionEvent.ACTION_UP){
+                float dx=e.getX()-startX,dy=e.getY()-startY; boolean wasDragging=dragging; dragging=false;
+                if(wasDragging) rebuildBackgroundPatch();
+                else if(Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1);
+                invalidate(); return true;
+            }
+            return true;
         }
         Bitmap renderExport(String value){
             if(!hasDetectedPriceBox) throw new IllegalStateException("No hay un rectángulo OCR válido para cubrir el precio original");
-            Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(copy);
-            RectF r=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),(boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
-            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.WHITE);c.drawRect(r,p);p.setColor(Color.BLACK);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(r.height()*.62f);
-            c.drawText(value,r.centerX(),r.centerY()-(p.ascent()+p.descent())/2,p);return copy;
+            if(backgroundPatch==null) rebuildBackgroundPatch();
+            if(backgroundPatch==null) throw new IllegalStateException("No se pudo reconstruir el fondo del precio anterior");
+            Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);
+            Canvas canvas=new Canvas(copy);
+            RectF rect=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),
+                (boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
+            canvas.drawBitmap(backgroundPatch,null,rect,imagePaint);
+            drawPriceText(canvas,rect,value);
+            return copy;
         }
         float clamp(float v,float min,float max){return Math.max(min,Math.min(max,v));}
     }
+
 }
