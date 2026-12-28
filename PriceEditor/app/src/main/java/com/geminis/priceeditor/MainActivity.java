@@ -33,6 +33,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.Date;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
@@ -54,6 +55,7 @@ public final class MainActivity extends Activity {
     private TextView ocrStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
     private final ArrayList<JSONObject> catalog=new ArrayList<>();
+    private final HashSet<String> ocrQueued=new HashSet<>();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -307,6 +309,7 @@ public final class MainActivity extends Activity {
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
         updateOcrStatus("Analizando esta imagen…");
+        synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) { if(ocrStatus!=null) updateOcrStatus("Análisis en cola; se procesará automáticamente…"); return; } }
         ocrExecutor.execute(()->performOfflineOcr(uri,name,source));
     }
 
@@ -439,7 +442,7 @@ public final class MainActivity extends Activity {
                 });
         } catch(Exception e) {
             runOnUiThread(()->{ if(ocrUri.equals(currentImageUri)) updateOcrStatus("No se pudo completar el OCR: "+e.getMessage()); });
-        } finally { api.recycle(); if(source!=null&&!source.isRecycled()) source.recycle(); }
+        } finally { api.recycle(); if(source!=null&&!source.isRecycled()) source.recycle(); synchronized(ocrQueued) { ocrQueued.remove(ocrUri.toString()); } }
 
     }
 
