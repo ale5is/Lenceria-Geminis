@@ -7,14 +7,14 @@ Aplicación Android independiente para editar precios visibles en imágenes de p
 - Operación local: el manifest no declara permiso INTERNET.
 - OCR español e inglés automático al abrir cada imagen y al deslizar a la siguiente, con Tesseract4Android y modelos incluidos en el APK; no hace falta pulsar «Extraer».
 - Reconocimiento local del precio y almacenamiento del texto OCR completo para consultar los demás datos visibles; el precio detectado se puede corregir antes de editar.
-- Los originales se leen sin modificarlos. Al guardar una edición, se crea automáticamente dentro de la carpeta de origen `Imagenes editadas - AAAA-MM-DD`; sólo se guardan allí las imágenes a las que realmente se les guardó una edición.
+- Los originales se leen sin modificarlos. Al confirmar cada edición, se guarda inmediatamente dentro de la carpeta de origen `Imagenes editadas - AAAA-MM-DD`; no hay que esperar al final del recorrido. El archivo se escribe primero como temporal y se confirma al terminar, y el catálogo local se sincroniza para reducir pérdidas ante cierres inesperados. Sólo se guardan los productos editados.
 
 ## Funciones implementadas
 - Menú inicial para abrir una carpeta de imágenes; el destino de las ediciones se crea automáticamente dentro de esa carpeta con la fecha del día, sin pedir una segunda carpeta.
 - Visor de productos a pantalla completa con navegación horizontal por deslizamiento, al estilo de WhatsApp; cada imagen puede editarse antes de pasar a la siguiente.
 - Pantalla final de carpeta editada con miniaturas, previsualización individual y selección múltiple.
 - Recorrido de subcarpetas para encontrar imágenes.
-- Previsualización de imagen y edición del precio mediante superposición; se pueden guardar nuevas versiones sin reemplazar el original ni la edición anterior.
+- Previsualización de imagen y edición del precio mediante superposición; cada confirmación guarda inmediatamente una nueva versión sin reemplazar el original ni la edición anterior. Los temporales incompletos se excluyen de la galería y de la importación de originales.
 - El editor muestra el estado del análisis automático y el diálogo de edición precarga el precio reconocido junto con el último precio guardado para facilitar correcciones.
 - Catálogo local persistente con tipo, número, nombre de archivo, precio original, precio actual y texto OCR.
 - Asignación manual del tipo para ordenar el catálogo mientras se prepara el clasificador visual.
