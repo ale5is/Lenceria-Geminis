@@ -322,66 +322,56 @@ public final class MainActivity extends Activity {
                 String recognized=api.getUTF8Text();
                 if(recognized==null) recognized="";
 
-                // Price OCR is deliberately localized: the supplied examples place
-                // the price badge flush to the lower-left or lower-right edge.
-                // Scan two overlapping bottom-edge crops, not the whole photograph.
+                // Price recognition is driven by the currency sign ($), not by arbitrary numbers.
+                // Search compact corner badges only; the full-image pass above is for product text.
                 int w=source.getWidth(), h=source.getHeight();
-                int stripH=Math.max(1,Math.round(h*0.24f));
-                int cropW=Math.max(1,Math.round(w*0.60f));
-                int bottom=h-stripH;
-                int[][] bottomCrops={{0,bottom},{Math.max(0,w-cropW),bottom}};
+                int cropW=Math.max(1,Math.round(w*0.42f));
+                int cropH=Math.max(1,Math.round(h*0.22f));
+                int[][] priceCorners={
+                    {0,Math.max(0,h-cropH)},
+                    {Math.max(0,w-cropW),Math.max(0,h-cropH)},
+                    {0,0},
+                    {Math.max(0,w-cropW),0}
+                };
                 StringBuilder priceTexts=new StringBuilder();
                 String price="";
-                for(int[] crop:bottomCrops) {
-                    Bitmap tile=null, enlarged=null;
+                api.setVariable("tessedit_char_whitelist","$0123456789., ");
+                for(int[] corner:priceCorners) {
+                    Bitmap tile=null, enlarged=null, contrast=null;
                     try {
-                        tile=Bitmap.createBitmap(source,crop[0],crop[1],
-                            Math.min(cropW,w-crop[0]),stripH);
-                        float factor=Math.min(3.0f,1500f/Math.max(tile.getWidth(),tile.getHeight()));
+                        tile=Bitmap.createBitmap(source,corner[0],corner[1],
+                            Math.min(cropW,w-corner[0]),Math.min(cropH,h-corner[1]));
+                        float factor=Math.min(3.0f,1200f/Math.max(tile.getWidth(),tile.getHeight()));
                         if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
                             Math.max(1,Math.round(tile.getWidth()*factor)),
                             Math.max(1,Math.round(tile.getHeight()*factor)),true);
                         Bitmap input=enlarged==null?tile:enlarged;
-                        api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+
+                        // First pass keeps the original label colors.
+                        api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE);
                         api.setImage(input);
-                        String text=api.getUTF8Text();
-                        if(text!=null&&!text.trim().isEmpty()) priceTexts.append('\n').append(text);
-                        price=guessPrice(priceTexts.toString());
+                        String raw=api.getUTF8Text();
+                        if(raw!=null&&!raw.trim().isEmpty()) priceTexts.append('\n').append(raw);
+                        price=guessCurrencyPrice(raw);
+                        if(price.isEmpty()) {
+                            // Second pass normalizes contrast only inside this small candidate crop.
+                            contrast=makeOcrContrast(input);
+                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SINGLE_LINE);
+                            api.setImage(contrast);
+                            String enhanced=api.getUTF8Text();
+                            if(enhanced!=null&&!enhanced.trim().isEmpty()) priceTexts.append('\n').append(enhanced);
+                            price=guessCurrencyPrice(enhanced);
+                        }
                     } finally {
+                        if(contrast!=null&&!contrast.isRecycled()) contrast.recycle();
                         if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
                         if(tile!=null&&!tile.isRecycled()) tile.recycle();
                     }
                     if(!price.isEmpty()) break;
                 }
-
-                // Only if neither lower corner contains a readable amount, check
-                // the two upper corners. This keeps the common path fast.
-                if(price.isEmpty()) {
-                    int topH=Math.max(1,Math.round(h*0.20f));
-                    int[][] topCrops={{0,0},{Math.max(0,w-cropW),0}};
-                    for(int[] crop:topCrops) {
-                        Bitmap tile=null, enlarged=null;
-                        try {
-                            tile=Bitmap.createBitmap(source,crop[0],crop[1],
-                                Math.min(cropW,w-crop[0]),topH);
-                            float factor=Math.min(3.0f,1500f/Math.max(tile.getWidth(),tile.getHeight()));
-                            if(factor>1.05f) enlarged=Bitmap.createScaledBitmap(tile,
-                                Math.max(1,Math.round(tile.getWidth()*factor)),
-                                Math.max(1,Math.round(tile.getHeight()*factor)),true);
-                            Bitmap input=enlarged==null?tile:enlarged;
-                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
-                            api.setImage(input);
-                            String text=api.getUTF8Text();
-                            if(text!=null&&!text.trim().isEmpty()) priceTexts.append('\n').append(text);
-                            price=guessPrice(priceTexts.toString());
-                        } finally {
-                            if(enlarged!=null&&!enlarged.isRecycled()) enlarged.recycle();
-                            if(tile!=null&&!tile.isRecycled()) tile.recycle();
-                        }
-                        if(!price.isEmpty()) break;
-                    }
-                }
-
+                api.setVariable("tessedit_char_whitelist","");
+                // If no currency marker was recognized, do not guess from product codes,
+                // sizes or other numbers in the product description.
                 // Retain price-label OCR text in the catalog alongside product text.
                 recognized=mergeOcrText(recognized,priceTexts.toString());
                 final String finalRecognized=recognized;
@@ -399,7 +389,7 @@ public final class MainActivity extends Activity {
                             catalog.add(item);
                         }
                         item.put("ocr",finalRecognized);
-                        item.put("priceDetectorVersion",6);
+                        item.put("priceDetectorVersion",7);
                         if(!finalPrice.isEmpty()) item.put("originalPrice",finalPrice);
                         else item.put("originalPrice","");
                         saveCatalog();
@@ -476,6 +466,22 @@ public final class MainActivity extends Activity {
             out.append(line);
         }
         return out.toString();
+    }
+
+    private String guessCurrencyPrice(String text) {
+        if(text==null||text.isEmpty()) return "";
+        // Require the currency marker. OCR is constrained to the marker and amount.
+        Pattern p=Pattern.compile("\\$\\s*([0-9](?:[0-9., ]*[0-9])?)");
+        Matcher m=p.matcher(text);
+        while(m.find()) {
+            String digits=m.group(1).replaceAll("[^0-9]","");
+            if(digits.length()<4||digits.length()>9) continue;
+            try {
+                long amount=Long.parseLong(digits);
+                if(amount>=1000L&&amount<=999999999L) return digits;
+            } catch(Exception ignored) {}
+        }
+        return "";
     }
 
     private String guessPrice(String text) {
