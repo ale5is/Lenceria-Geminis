@@ -1058,19 +1058,13 @@ public final class MainActivity extends Activity {
         @Override public boolean onTouchEvent(MotionEvent e){
             if(bitmap==null)return false;
             if(e.getAction()==MotionEvent.ACTION_DOWN){
-                dragging=!price.isEmpty()&&overlayRect().contains(e.getX(),e.getY());
-                startX=downX=lastX=e.getX(); startY=downY=lastY=e.getY(); return true;
-            }
-            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){
-                boxX=clamp(boxX+(e.getX()-lastX)/Math.max(1,imageRect.width()),0,1-boxW);
-                boxY=clamp(boxY+(e.getY()-lastY)/Math.max(1,imageRect.height()),0,1-boxH);
-                lastX=e.getX(); lastY=e.getY(); invalidate(); return true;
+                startX=e.getX(); startY=e.getY(); return true;
             }
             if(e.getAction()==MotionEvent.ACTION_UP){
-                float dx=e.getX()-startX,dy=e.getY()-startY; boolean wasDragging=dragging; dragging=false;
-                if(wasDragging) rebuildBackgroundPatch();
-                else if(Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f) moveImage(dx<0?1:-1);
-                invalidate(); return true;
+                float dx=e.getX()-startX,dy=e.getY()-startY;
+                if(Math.abs(dx)>Math.max(70,getWidth()*.18f)&&Math.abs(dx)>Math.abs(dy)*1.25f)
+                    moveImage(dx<0?1:-1);
+                return true;
             }
             return true;
         }
