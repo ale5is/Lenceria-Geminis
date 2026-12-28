@@ -11,6 +11,7 @@ import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.RectF;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.os.Bundle;
 import android.view.MotionEvent;
 import android.view.View;
@@ -44,11 +45,11 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
+    private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
     private static final int OCR_ANALYSIS_VERSION=13;
     private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?[0-9]{1,3}(?![\\p{L}\\d])");
-    private Uri sourceTree, currentImageUri;
+    private Uri sourceTree, outputTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
     private final ArrayList<Uri> selectedEditedUris=new ArrayList<>();
@@ -66,6 +67,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         sourceTree=readUri("source");
+        outputTree=readUri("output");
         loadCatalog();
         showMainMenu();
     }
@@ -77,8 +79,13 @@ public final class MainActivity extends Activity {
         TextView help=new TextView(this);
         help.setText("Abrí una carpeta de productos. Vas a recorrer las imágenes una por una, como en WhatsApp, y editar cada precio. Al finalizar podrás revisar y compartir las imágenes editadas.");
         help.setPadding(0,8,0,18); root.addView(help);
-        addButton(root,"Abrir carpeta de imágenes",v->chooseFolder(PICK_SOURCE_FOLDER));
-        addButton(root,"Ver carpeta editada",v->showOutputScreen());
+        addButton(root,"Elegir carpeta de imágenes (origen)",v->chooseFolder(PICK_SOURCE_FOLDER));
+        addButton(root,"Elegir carpeta de guardado (destino)",v->chooseFolder(PICK_OUTPUT_FOLDER));
+        TextView paths=new TextView(this);
+        paths.setText("Origen: "+(sourceTree==null?"sin elegir":folderLabel(sourceTree))+"\nDestino: "+(outputTree==null?"sin elegir":folderLabel(outputTree)));
+        paths.setPadding(0,8,0,12); root.addView(paths);
+        addButton(root,"Importar imágenes",v->showFolderImages());
+        addButton(root,"Ver imágenes editadas",v->showOutputScreen());
         setContentView(root);
     }
 
@@ -195,7 +202,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showOutputScreen() {
-        DocumentFile dir=folder(sourceTree);
+        DocumentFile dir=folder(outputTree);
         editedImages.clear();
         if(dir!=null&&dir.isDirectory()) collectDailyEditedImages(dir,editedImages);
         LinearLayout root=page();
@@ -942,6 +949,24 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String folderLabel(Uri tree) {
+        DocumentFile selected=folder(tree);
+        String name=selected==null?null:selected.getName();
+        return name==null||name.trim().isEmpty()?"carpeta seleccionada":name;
+    }
+
+    // SAF document IDs allow rejecting a destination nested inside the import tree.
+    private boolean isSameOrDescendantTree(Uri candidate,Uri parent) {
+        if(candidate==null||parent==null||!candidate.getAuthority().equals(parent.getAuthority())) return false;
+        try {
+            String childId=DocumentsContract.getTreeDocumentId(candidate);
+            String parentId=DocumentsContract.getTreeDocumentId(parent);
+            return childId.equals(parentId)||childId.startsWith(parentId+"/");
+        } catch(Exception ignored) {
+            return candidate.equals(parent);
+        }
+    }
+
     private DocumentFile getOrCreateDailyEditedFolder(DocumentFile root) {
         String day=new SimpleDateFormat("yyyy-MM-dd",Locale.ROOT).format(new Date());
         String folderName="Imagenes editadas - "+day;
@@ -963,8 +988,15 @@ public final class MainActivity extends Activity {
     private void saveEditedPrice(String value,String original) {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
         if(editor==null||!editor.hasDetectedPriceBox) { toast("No se guardó: el precio original todavía no tiene un recuadro detectado con precisión."); return; }
-        DocumentFile outDir=folder(sourceTree);
-        if(outDir==null||!outDir.isDirectory()) { toast("Primero abrí la carpeta de imágenes"); chooseFolder(PICK_SOURCE_FOLDER); return; }
+        DocumentFile outDir=folder(outputTree);
+        if(outDir==null||!outDir.isDirectory()) {
+            toast("Elegí primero una carpeta de guardado distinta de la carpeta de imágenes");
+            chooseFolder(PICK_OUTPUT_FOLDER); return;
+        }
+        if(isSameOrDescendantTree(outputTree,sourceTree)) {
+            toast("La carpeta de guardado no puede ser la carpeta de imágenes ni estar dentro de ella. Elegí otra ubicación.");
+            chooseFolder(PICK_OUTPUT_FOLDER); return;
+        }
         DocumentFile temporary=null;
         Bitmap rendered=null;
         try {
@@ -1101,10 +1133,25 @@ public final class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null)return;
         Uri uri=data.getData(); if(uri==null)return;
         try {
-            if(request==PICK_SOURCE_FOLDER) {
+            if(request==PICK_SOURCE_FOLDER||request==PICK_OUTPUT_FOLDER) {
                 getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                if(request==PICK_SOURCE_FOLDER) { sourceTree=uri; persistUri("source",uri); showFolderImages(); }
-                toast("Carpeta de imágenes seleccionada");
+                if(request==PICK_SOURCE_FOLDER) {
+                    if(isSameOrDescendantTree(outputTree,uri)) {
+                        toast("La carpeta de origen no puede contener la carpeta de guardado. Elegí otra carpeta de origen.");
+                        return;
+                    }
+                    sourceTree=uri; persistUri("source",uri);
+                    toast("Carpeta de imágenes seleccionada");
+                    showFolderImages();
+                } else {
+                    if(isSameOrDescendantTree(uri,sourceTree)) {
+                        toast("Destino rechazado: debe estar fuera de la carpeta de imágenes importadas.");
+                        return;
+                    }
+                    outputTree=uri; persistUri("output",uri);
+                    toast("Carpeta de guardado independiente seleccionada");
+                    showMainMenu();
+                }
             } else if(request==EXPORT_SHEET) {
                 OutputStream out=getContentResolver().openOutputStream(uri,"w");
                 if(out==null)throw new IllegalStateException("No se pudo crear planilla");
