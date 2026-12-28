@@ -193,7 +193,6 @@ public final class MainActivity extends Activity {
             LinearLayout details=new LinearLayout(this); details.setOrientation(LinearLayout.VERTICAL);
             TextView filename=new TextView(this); filename.setText(file.getName()); filename.setTextSize(14);
             details.addView(filename);
-            CheckBoxHolder holder=new CheckBoxHolder();
             android.widget.CheckBox check=new android.widget.CheckBox(this); check.setText("Seleccionar para compartir");
             check.setOnCheckedChangeListener((button,checked)->{
                 Uri u=file.getUri();
@@ -219,7 +218,6 @@ public final class MainActivity extends Activity {
         setContentView(root);
     }
 
-    private static final class CheckBoxHolder {}
     private Bitmap decodePreview(Uri uri,int maxSide) throws Exception {
         android.graphics.BitmapFactory.Options bounds=new android.graphics.BitmapFactory.Options();
         bounds.inJustDecodeBounds=true;
