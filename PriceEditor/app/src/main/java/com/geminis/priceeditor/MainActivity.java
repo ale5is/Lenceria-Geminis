@@ -42,7 +42,7 @@ public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
     private Uri sourceTree, outputTree, currentImageUri;
-    private String currentName="", currentOcr="", detectedOldPrice="";
+    private String currentName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private EditorView editor;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
     private final ArrayList<JSONObject> catalog=new ArrayList<>();
@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
         addButton(root,"Elegir carpeta de originales",v->chooseFolder(PICK_SOURCE_FOLDER));
         addButton(root,"Elegir carpeta de editados",v->chooseFolder(PICK_OUTPUT_FOLDER));
         addButton(root,"Ver imágenes de la carpeta",v->showFolderImages());
+        addButton(root,"Asignar tipo de lencería",v->chooseType());
         addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
         addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
         addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
@@ -115,12 +116,13 @@ public final class MainActivity extends Activity {
             Bitmap b=decode(uri);
             if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
             currentImageUri=uri; currentName=name==null?"articulo":name;
-            currentOcr=""; detectedOldPrice="";
+            currentOcr=""; detectedOldPrice=""; currentType="Por revisar";
             editor.setBitmap(b); editor.setPrice("");
             JSONObject existing=findByOriginal(uri.toString());
             if(existing!=null) {
                 currentOcr=existing.optString("ocr","");
                 detectedOldPrice=existing.optString("originalPrice","");
+                currentType=existing.optString("type","Por revisar");
                 editor.setPrice(existing.optString("currentPrice",""));
             }
         } catch(Exception e) { toast("Error al abrir: "+e.getMessage()); }
@@ -178,6 +180,21 @@ public final class MainActivity extends Activity {
         finally { in.close(); out.close(); }
     }
 
+    private void chooseType() {
+        if(currentImageUri==null) { toast("Primero abrí un artículo"); return; }
+        String[] types={"Conjuntos","Corpiños / sujetadores","Bombachas","Tangas","Bodys","Corsets","Pijamas","Camisones","Medias","Ligas","Fajas / modeladoras","Otra lencería","Por revisar"};
+        new AlertDialog.Builder(this).setTitle("Tipo de artículo (clasificación visual pendiente)")
+            .setSingleChoiceItems(types,java.util.Arrays.asList(types).indexOf(currentType),(d,which)->{
+                currentType=types[which];
+                try {
+                    JSONObject item=findByOriginal(currentImageUri.toString());
+                    if(item==null) { item=new JSONObject(); item.put("id",System.currentTimeMillis()); item.put("number",nextNumber()); item.put("name",currentName); item.put("originalUri",currentImageUri.toString()); catalog.add(item); }
+                    item.put("type",currentType); item.put("ocr",currentOcr);
+                    saveCatalog(); d.dismiss(); toast("Tipo guardado: "+currentType);
+                } catch(Exception e) { toast("No se pudo guardar el tipo"); }
+            }).setNegativeButton("Cancelar",null).show();
+    }
+
     private void showPriceDialog() {
         if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
         JSONObject old=findByOriginal(currentImageUri.toString());
@@ -185,7 +202,7 @@ public final class MainActivity extends Activity {
         String latest=old==null?"":old.optString("currentPrice","");
         LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
         TextView preview=new TextView(this);
-        preview.setText("Precio anterior detectado: "+(original.isEmpty()?"No detectado":original)+"\nÚltimo precio editado: "+(latest.isEmpty()?"Todavía no editado":latest));
+        preview.setText("Precio anterior (OCR; confirmar): "+(original.isEmpty()?"No detectado":original)+"\nÚltimo precio editado: "+(latest.isEmpty()?"Todavía no editado":latest));
         box.addView(preview);
         EditText field=new EditText(this); field.setSingleLine(true); field.setInputType(8194); field.setHint("Nuevo precio"); field.setText(latest); box.addView(field);
         new AlertDialog.Builder(this).setTitle("Editar precio").setView(box).setNegativeButton("Cancelar",null)
@@ -209,7 +226,7 @@ public final class MainActivity extends Activity {
             finally { stream.close(); rendered.recycle(); }
             JSONObject item=old==null?new JSONObject():old;
             item.put("id",old==null?System.currentTimeMillis():old.optLong("id"));
-            item.put("type",old==null?"Por revisar":old.optString("type","Por revisar"));
+            item.put("type",old==null?currentType:old.optString("type",currentType));
             item.put("number",old==null?nextNumber():old.optInt("number",nextNumber()));
             item.put("name",currentName); item.put("originalUri",currentImageUri.toString());
             item.put("editedUri",file.getUri().toString());
