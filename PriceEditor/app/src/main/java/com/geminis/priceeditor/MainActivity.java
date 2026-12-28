@@ -311,7 +311,27 @@ public final class MainActivity extends Activity {
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
         updateOcrStatus("Analizando esta imagen…");
         synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) { if(ocrStatus!=null) updateOcrStatus("Análisis en cola; se procesará automáticamente…"); return; } }
-        ocrExecutor.execute(()->performOfflineOcr(uri,name,source));
+        ocrExecutor.execute(()->{
+            int attempt=0;
+            boolean found=false;
+            while(!found&&!isFinishing()) {
+                Bitmap copy=null;
+                try {
+                    int width=source.getWidth(),height=source.getHeight();
+                    copy=source.copy(Bitmap.Config.ARGB_8888,false);
+                    found=performOfflineOcr(uri,name,copy,attempt++);
+                    copy=null;
+                } catch(Exception e) {
+                    android.util.Log.w("PriceEditorOCR","Reintento manual",e);
+                } finally {
+                    if(copy!=null&&!copy.isRecycled()) copy.recycle();
+                }
+                if(!found) try { Thread.sleep(Math.min(5000,700L+attempt*300L)); }
+                    catch(InterruptedException e) { Thread.currentThread().interrupt(); break; }
+            }
+            if(!source.isRecycled()) source.recycle();
+            synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
+        });
     }
 
     // One serial worker handles current and upcoming images, keeping RAM bounded.
@@ -359,6 +379,7 @@ public final class MainActivity extends Activity {
                     synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
                 }
             }
+            if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
         });
     }
 
