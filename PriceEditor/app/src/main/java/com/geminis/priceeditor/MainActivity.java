@@ -46,6 +46,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
+    private static final Pattern CURRENCY_PRICE_PATTERN=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
     private Uri sourceTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
@@ -398,8 +399,8 @@ public final class MainActivity extends Activity {
         final int batchEnd=Math.min(sourceImages.size(),firstIndex+10);
         ocrExecutor.execute(()->{
             TessBaseAPI api=null;
+            boolean engineInitFailed=false;
             try {
-                api=createOcrApi();
                 for(int i=firstIndex;i<batchEnd&&!isFinishing();i++) {
                     DocumentFile file=sourceImages.get(i);
                     Uri uri=file.getUri();
@@ -412,6 +413,10 @@ public final class MainActivity extends Activity {
                     try {
                         bitmap=decodePreview(uri,1600);
                         if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
+                        if(api==null) {
+                            try { api=createOcrApi(); }
+                            catch(Exception initError) { engineInitFailed=true; throw initError; }
+                        }
                         performOfflineOcr(uri,name,bitmap,api);
                         bitmap=null;
                     } catch(Exception e) {
@@ -420,13 +425,15 @@ public final class MainActivity extends Activity {
                         if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
                         synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
                     }
+                    if(engineInitFailed) break;
                 }
             } catch(Exception e) {
                 android.util.Log.e("PriceEditorOCR","No se pudo iniciar el análisis por lotes",e);
             } finally {
                 if(api!=null) api.recycle();
             }
-            if(api!=null&&batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
+            if(!engineInitFailed&&batchEnd<sourceImages.size()&&!isFinishing())
+                enqueueFolderPreanalysis(batchEnd);
         });
     }
 
@@ -606,8 +613,8 @@ public final class MainActivity extends Activity {
     private String guessCurrencyPrice(String text) {
         if(text==null||text.isEmpty()) return "";
         // Require the currency marker. OCR is constrained to the marker and amount.
-        Pattern p=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
-        Matcher m=p.matcher(text);
+        CURRENCY_PRICE_PATTERN.matcher(text).reset();
+        Matcher m=CURRENCY_PRICE_PATTERN.matcher(text);
         while(m.find()) {
             String digits=m.group(1).replaceAll("[^0-9]","");
             if(digits.length()<4||digits.length()>9) continue;
@@ -945,11 +952,11 @@ public final class MainActivity extends Activity {
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
         Bitmap backgroundPatch;
-        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,downX,downY,startX,startY,lastX,lastY;
+        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,startX,startY;
         boolean hasDetectedPriceBox=false;
         final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
         final Paint textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF imageRect=new RectF(); boolean dragging;
+        final RectF imageRect=new RectF();
         EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
         void setBitmap(Bitmap b){
             Bitmap previous=bitmap; bitmap=b;
