@@ -296,6 +296,7 @@ public final class MainActivity extends Activity {
     private void runOfflineOcr() {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
         final Uri ocrUri=currentImageUri;
+        final String ocrName=currentName;
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
         final float scale=max>1400?1400f/max:1f;
@@ -322,7 +323,7 @@ public final class MainActivity extends Activity {
                             item=new JSONObject();
                             item.put("id",System.currentTimeMillis());
                             item.put("number",nextNumber());
-                            item.put("name",ocrUri.equals(currentImageUri)?currentName:"articulo");
+                            item.put("name",ocrName);
                             item.put("originalUri",ocrUri.toString());
                             item.put("type","Por revisar");
                             catalog.add(item);
