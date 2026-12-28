@@ -42,9 +42,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
+    private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
-    private Uri sourceTree, outputTree, currentImageUri;
+    private Uri sourceTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
     private final ArrayList<DocumentFile> editedImages=new ArrayList<>();
     private final ArrayList<Uri> selectedEditedUris=new ArrayList<>();
@@ -59,7 +59,7 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        sourceTree=readUri("source"); outputTree=readUri("output");
+        sourceTree=readUri("source");
         loadCatalog();
         showMainMenu();
     }
@@ -72,7 +72,6 @@ public final class MainActivity extends Activity {
         help.setText("Abrí una carpeta de productos. Vas a recorrer las imágenes una por una, como en WhatsApp, y editar cada precio. Al finalizar podrás revisar y compartir las imágenes editadas.");
         help.setPadding(0,8,0,18); root.addView(help);
         addButton(root,"Abrir carpeta de imágenes",v->chooseFolder(PICK_SOURCE_FOLDER));
-        addButton(root,"Elegir carpeta donde guardar editadas",v->chooseFolder(PICK_OUTPUT_FOLDER));
         addButton(root,"Ver carpeta editada",v->showOutputScreen());
         setContentView(root);
     }
@@ -172,7 +171,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showOutputScreen() {
-        DocumentFile dir=folder(outputTree);
+        DocumentFile dir=folder(sourceTree);
         editedImages.clear();
         if(dir!=null&&dir.isDirectory()) collectDailyEditedImages(dir,editedImages);
         LinearLayout root=page();
@@ -693,8 +692,8 @@ public final class MainActivity extends Activity {
         } catch(Exception e) { toast("No se pudo calcular el nuevo precio"); }
     }
     private void chooseEditedImagesToShare() {
-        DocumentFile dir=folder(outputTree);
-        if(dir==null||!dir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
+        DocumentFile dir=folder(sourceTree);
+        if(dir==null||!dir.isDirectory()) { toast("Primero abrí la carpeta de imágenes"); chooseFolder(PICK_SOURCE_FOLDER); return; }
         ArrayList<DocumentFile> files=new ArrayList<>();
         collectDailyEditedImages(dir,files);
         if(files.isEmpty()) { toast("La carpeta de editados todavía no tiene imágenes"); return; }
@@ -779,8 +778,8 @@ public final class MainActivity extends Activity {
     }
     private void saveEditedPrice(String value,String original) {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
-        DocumentFile outDir=folder(outputTree);
-        if(outDir==null||!outDir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
+        DocumentFile outDir=folder(sourceTree);
+        if(outDir==null||!outDir.isDirectory()) { toast("Primero abrí la carpeta de imágenes"); chooseFolder(PICK_SOURCE_FOLDER); return; }
         try {
             int version=1; JSONObject old=findByOriginal(currentImageUri.toString());
             if(old!=null) version=old.optInt("version",0)+1;
@@ -878,11 +877,10 @@ public final class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null)return;
         Uri uri=data.getData(); if(uri==null)return;
         try {
-            if(request==PICK_SOURCE_FOLDER||request==PICK_OUTPUT_FOLDER) {
+            if(request==PICK_SOURCE_FOLDER) {
                 getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
                 if(request==PICK_SOURCE_FOLDER) { sourceTree=uri; persistUri("source",uri); showFolderImages(); }
-                else { outputTree=uri; persistUri("output",uri); }
-                toast("Carpeta guardada");
+                toast("Carpeta de imágenes seleccionada");
             } else if(request==EXPORT_SHEET) {
                 OutputStream out=getContentResolver().openOutputStream(uri,"w");
                 if(out==null)throw new IllegalStateException("No se pudo crear planilla");
