@@ -319,7 +319,7 @@ public final class MainActivity extends Activity {
         int scanned=0;
         for(DocumentFile file:sourceImages) {
             JSONObject item=findByOriginal(file.getUri().toString());
-            if(item!=null&&item.optInt("priceDetectorVersion",0)>=10&&item.optBoolean("priceBoxDetected",false)
+            if(item!=null&&item.optInt("priceDetectorVersion",0)>=11&&item.optBoolean("priceAnalysisDone",false)&&item.optBoolean("priceBoxDetected",false)
                 &&!item.optString("originalPrice","").trim().isEmpty()) scanned++;
         }
         scannedStatus.setText("Precios escaneados: "+scanned+" de "+sourceImages.size());
@@ -398,7 +398,7 @@ public final class MainActivity extends Activity {
             } finally {
                 if(api!=null) api.recycle();
             }
-            if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
+            if(api!=null&&batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
         });
     }
 
