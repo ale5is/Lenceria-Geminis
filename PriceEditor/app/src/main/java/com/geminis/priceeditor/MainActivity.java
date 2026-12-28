@@ -37,6 +37,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
@@ -66,6 +68,7 @@ public final class MainActivity extends Activity {
         addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
         addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
         addButton(root,"Compartir imagen editada (WhatsApp y otras apps)",v->shareEditedImage());
+        addButton(root,"Compartir toda la carpeta editada (.zip)",v->shareEditedFolder());
         addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
         addButton(root,"Exportar planilla Excel (.xls)",v->exportSheet());
         setContentView(root);
@@ -269,6 +272,47 @@ public final class MainActivity extends Activity {
             field.setSelection(field.getText().length());
         } catch(Exception e) { toast("No se pudo calcular el nuevo precio"); }
     }
+    private void shareEditedFolder() {
+        DocumentFile dir=folder(outputTree);
+        if(dir==null||!dir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
+        ArrayList<DocumentFile> images=new ArrayList<>();
+        collectImages(dir,images);
+        if(images.isEmpty()) { toast("La carpeta de editados todavía no tiene imágenes"); return; }
+        try {
+            String stamp=new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.ROOT).format(new Date());
+            DocumentFile archive=dir.createFile("application/zip","Lenceria-Geminis-editados-"+stamp+".zip");
+            if(archive==null) throw new IllegalStateException("No se pudo crear el ZIP en la carpeta de editados");
+            OutputStream raw=getContentResolver().openOutputStream(archive.getUri(),"w");
+            if(raw==null) throw new IllegalStateException("No se pudo escribir el ZIP");
+            try {
+                ZipOutputStream zip=new ZipOutputStream(raw);
+                byte[] buffer=new byte[8192];
+                for(DocumentFile image:images) {
+                    InputStream in=getContentResolver().openInputStream(image.getUri());
+                    if(in==null) continue;
+                    String name=image.getName()==null?"imagen.png":image.getName();
+                    zip.putNextEntry(new ZipEntry(name));
+                    int count;
+                    try { while((count=in.read(buffer))!=-1) zip.write(buffer,0,count); }
+                    finally { in.close(); }
+                    zip.closeEntry();
+                }
+                zip.finish();
+                zip.flush();
+            } finally { raw.close(); }
+            Intent send=new Intent(Intent.ACTION_SEND);
+            send.setType("application/zip");
+            send.putExtra(Intent.EXTRA_STREAM,archive.getUri());
+            send.putExtra(Intent.EXTRA_SUBJECT,"Lencería Géminis · imágenes editadas");
+            send.putExtra(Intent.EXTRA_TEXT,"Imágenes editadas ("+images.size()+")");
+            send.setClipData(android.content.ClipData.newUri(getContentResolver(),"Carpeta editada comprimida",archive.getUri()));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(Intent.createChooser(send,"Enviar carpeta editada como ZIP"));
+        } catch(Exception e) {
+            toast("No se pudo preparar el ZIP: "+e.getMessage());
+        }
+    }
+
     private void shareEditedImage() {
         if(currentImageUri==null) { toast("Primero abrí un artículo"); return; }
         JSONObject item=findByOriginal(currentImageUri.toString());
