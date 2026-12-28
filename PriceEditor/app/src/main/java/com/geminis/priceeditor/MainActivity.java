@@ -424,7 +424,7 @@ public final class MainActivity extends Activity {
             double variance=(double)backgroundBright*backgroundDark*(meanA-meanB)*(meanA-meanB);
             if(variance>best) { best=variance; threshold=i; }
         }
-        boolean brightBackground=0;
+        boolean brightBackground=false;
         int below=0;
         for(int i=0;i<threshold;i++) below+=histogram[i];
         brightBackground=below<count/2;
