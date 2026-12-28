@@ -103,13 +103,19 @@ public final class MainActivity extends Activity {
         DocumentFile dir=folder(sourceTree);
         if(dir==null || !dir.isDirectory()) { chooseFolder(PICK_SOURCE_FOLDER); return; }
         ArrayList<DocumentFile> images=new ArrayList<>();
-        for(DocumentFile f:dir.listFiles()) if(f.isFile() && f.getType()!=null && f.getType().startsWith("image/")) images.add(f);
+        collectImages(dir,images);
         if(images.isEmpty()) { toast("No encontré imágenes en esa carpeta"); return; }
         String[] names=new String[images.size()];
         for(int i=0;i<images.size();i++) names[i]=images.get(i).getName();
         new AlertDialog.Builder(this).setTitle("Imágenes · "+images.size())
             .setItems(names,(d,which)->openImage(images.get(which).getUri(),images.get(which).getName()))
             .setNegativeButton("Cerrar",null).show();
+    }
+    private void collectImages(DocumentFile directory,ArrayList<DocumentFile> result) {
+        for(DocumentFile child:directory.listFiles()) {
+            if(child.isDirectory()) collectImages(child,result);
+            else if(child.isFile() && child.getType()!=null && child.getType().startsWith("image/")) result.add(child);
+        }
     }
     private void openImage(Uri uri,String name) {
         try {
