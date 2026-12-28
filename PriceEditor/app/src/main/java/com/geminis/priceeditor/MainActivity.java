@@ -408,6 +408,8 @@ public final class MainActivity extends Activity {
                     recognized=mergeOcrText(recognized,fallback.toString());
                     price=guessPrice(recognized);
                 }
+                final String finalRecognized=recognized;
+                final String finalPrice=price;
                 runOnUiThread(()->{
                     JSONObject item=findByOriginal(ocrUri.toString());
                     try {
@@ -420,17 +422,17 @@ public final class MainActivity extends Activity {
                             item.put("type","Por revisar");
                             catalog.add(item);
                         }
-                        item.put("ocr",recognized);
+                        item.put("ocr",finalRecognized);
                         item.put("priceDetectorVersion",5);
-                        if(!price.isEmpty()) item.put("originalPrice",price);
+                        if(!finalPrice.isEmpty()) item.put("originalPrice",finalPrice);
                         else item.put("originalPrice","");
                         saveCatalog();
                     } catch(Exception ignored) {}
                     if(ocrUri.equals(currentImageUri)) {
-                        currentOcr=recognized;
+                        currentOcr=finalRecognized;
                         JSONObject saved=findByOriginal(ocrUri.toString());
-                        detectedOldPrice=saved==null?price:saved.optString("originalPrice",price);
-                        updateOcrStatus(recognized.isEmpty()?"No se detectaron textos; podés revisar manualmente.":
+                        detectedOldPrice=saved==null?finalPrice:saved.optString("originalPrice",finalPrice);
+                        updateOcrStatus(finalRecognized.isEmpty()?"No se detectaron textos; podés revisar manualmente.":
                             "Análisis automático completo · Precio: "+(detectedOldPrice.isEmpty()?"no detectado; revisar etiqueta":
                             "$"+detectedOldPrice)+" · Texto reconocido guardado.");
                     }
