@@ -208,11 +208,65 @@ public final class MainActivity extends Activity {
         String latest=old==null?"":old.optString("currentPrice","");
         LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
         TextView preview=new TextView(this);
-        preview.setText("Precio anterior (OCR; confirmar): "+(original.isEmpty()?"No detectado":original)+"\nÚltimo precio editado: "+(latest.isEmpty()?"Todavía no editado":latest));
+        preview.setText("Precio anterior (OCR; confirmar): "+(original.isEmpty()?"No detectado":original)
+            +"\nÚltimo precio editado: "+(latest.isEmpty()?"Todavía no editado":latest)
+            +"\nLos aumentos se calculan sobre el precio escrito abajo.");
         box.addView(preview);
-        EditText field=new EditText(this); field.setSingleLine(true); field.setInputType(8194); field.setHint("Nuevo precio"); field.setText(latest); box.addView(field);
-        new AlertDialog.Builder(this).setTitle("Editar precio").setView(box).setNegativeButton("Cancelar",null)
-            .setPositiveButton("Guardar edición",(d,w)->saveEditedPrice(field.getText().toString().trim(),original)).show();
+        EditText field=new EditText(this); field.setSingleLine(true); field.setInputType(8194);
+        field.setHint("Precio actual en pesos"); field.setText(latest.isEmpty()?digitsOnly(original):latest); box.addView(field);
+        LinearLayout quick=new LinearLayout(this); quick.setOrientation(LinearLayout.HORIZONTAL);
+        Button plus5=new Button(this); plus5.setText("+5"); quick.addView(plus5,new LinearLayout.LayoutParams(0,-2,1));
+        Button plus10=new Button(this); plus10.setText("+10"); quick.addView(plus10,new LinearLayout.LayoutParams(0,-2,1));
+        Button plus15=new Button(this); plus15.setText("+15"); quick.addView(plus15,new LinearLayout.LayoutParams(0,-2,1));
+        box.addView(quick);
+        Button manual=new Button(this); manual.setText("Manual · sumar miles"); box.addView(manual);
+        TextView hint=new TextView(this); hint.setText("+5 = $5.000 · +10 = $10.000 · +15 = $15.000. En Manual, escribir 20 suma $20.000.");
+        box.addView(hint);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Editar precio")
+            .setView(box).setNegativeButton("Cancelar",null)
+            .setPositiveButton("Guardar edición",null).create();
+        View.OnClickListener add5=v->increasePrice(field,5000L);
+        plus5.setOnClickListener(add5);
+        plus10.setOnClickListener(v->increasePrice(field,10000L));
+        plus15.setOnClickListener(v->increasePrice(field,15000L));
+        manual.setOnClickListener(v->{
+            EditText amount=new EditText(this); amount.setSingleLine(true); amount.setInputType(8194);
+            amount.setHint("Cantidad en miles (ej.: 20 = $20.000)");
+            new AlertDialog.Builder(this).setTitle("Aumento manual").setView(amount)
+                .setNegativeButton("Cancelar",null).setPositiveButton("Sumar",(md,mw)->{
+                    String raw=amount.getText().toString().trim().replaceAll("[^0-9]","");
+                    if(raw.isEmpty()) { toast("Ingresá cuántos miles querés sumar"); return; }
+                    try { increasePrice(field,Math.multiplyExact(Long.parseLong(raw),1000L)); }
+                    catch(Exception ex) { toast("El aumento ingresado es demasiado grande"); }
+                }).show();
+        });
+        dialog.setOnShowListener(v->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(w->{
+            String value=field.getText().toString().trim();
+            if(value.isEmpty()) { toast("Ingresá un precio"); return; }
+            saveEditedPrice(value,original); dialog.dismiss();
+        }));
+        dialog.show();
+    }
+    private String digitsOnly(String value) {
+        return value==null?"":value.replaceAll("[^0-9]","");
+    }
+    private long parsePrice(String value) {
+        String digits=digitsOnly(value);
+        if(digits.isEmpty()) return 0L;
+        return Long.parseLong(digits);
+    }
+    private String formatPrice(long value) {
+        java.text.NumberFormat f=java.text.NumberFormat.getIntegerInstance(new Locale("es","AR"));
+        return "$ "+f.format(value);
+    }
+    private void increasePrice(EditText field,long amount) {
+        try {
+            long current=parsePrice(field.getText().toString());
+            if(current<=0) { toast("Primero ingresá el precio actual"); return; }
+            long result=Math.addExact(current,amount);
+            field.setText(formatPrice(result));
+            field.setSelection(field.getText().length());
+        } catch(Exception e) { toast("No se pudo calcular el nuevo precio"); }
     }
     private void saveEditedPrice(String value,String original) {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
