@@ -342,13 +342,19 @@ public final class MainActivity extends Activity {
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
         updateOcrStatus("Analizando una vez…");
         ocrExecutor.execute(()->{
+            TessBaseAPI api=null;
             try {
-                performOfflineOcr(uri,name,source);
+                api=createOcrApi();
+                performOfflineOcr(uri,name,source,api);
             } catch(Exception e) {
                 if(!source.isRecycled()) source.recycle();
                 android.util.Log.w("PriceEditorOCR","Análisis de imagen fallido",e);
                 runOnUiThread(()->updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente."));
             } finally {
+                if(api!=null) api.recycle();
+                synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
+            }
+        });            } finally {
                 synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
             }
         });
@@ -359,28 +365,37 @@ public final class MainActivity extends Activity {
         if(firstIndex>=sourceImages.size()) return;
         final int batchEnd=Math.min(sourceImages.size(),firstIndex+10);
         ocrExecutor.execute(()->{
-            for(int i=firstIndex;i<batchEnd&&!isFinishing();i++) {
-                DocumentFile file=sourceImages.get(i);
-                Uri uri=file.getUri();
-                String name=file.getName()==null?"articulo":file.getName();
-                JSONObject cached=findByOriginal(uri.toString());
-                if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=11
-                    &&cached.optBoolean("priceAnalysisDone",false)) continue;
-                synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
-                Bitmap bitmap=null;
-                try {
-                    bitmap=decodePreview(uri,1600);
-                    if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
-                    performOfflineOcr(uri,name,bitmap);
-                    bitmap=null;
-                } catch(Exception e) {
-                    android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
-                } finally {
-                    if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
-                    synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
+            TessBaseAPI api=null;
+            try {
+                api=createOcrApi();
+                for(int i=firstIndex;i<batchEnd&&!isFinishing();i++) {
+                    DocumentFile file=sourceImages.get(i);
+                    Uri uri=file.getUri();
+                    String name=file.getName()==null?"articulo":file.getName();
+                    JSONObject cached=findByOriginal(uri.toString());
+                    if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=11
+                        &&cached.optBoolean("priceAnalysisDone",false)) continue;
+                    synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
+                    Bitmap bitmap=null;
+                    try {
+                        bitmap=decodePreview(uri,1600);
+                        if(bitmap==null) throw new IllegalStateException("No se pudo leer imagen");
+                        performOfflineOcr(uri,name,bitmap,api);
+                        bitmap=null;
+                    } catch(Exception e) {
+                        android.util.Log.w("PriceEditorOCR","No se pudo analizar "+name,e);
+                    } finally {
+                        if(bitmap!=null&&!bitmap.isRecycled()) bitmap.recycle();
+                        synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
+                    }
                 }
+            } catch(Exception e) {
+                android.util.Log.e("PriceEditorOCR","No se pudo iniciar el análisis por lotes",e);
+            } finally {
+                if(api!=null) api.recycle();
             }
             if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
+        });            if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
         });
     }
 
@@ -390,15 +405,22 @@ public final class MainActivity extends Activity {
         PriceDetection(String value,float[] rect){price=value;bounds=rect;}
     }
 
-    private boolean performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source) {
+    private TessBaseAPI createOcrApi() throws Exception {
+        File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
+        if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
+        copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
+        copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
         TessBaseAPI api=new TessBaseAPI();
+        if(!api.init(base.getAbsolutePath(),"spa+eng")) {
+            api.recycle();
+            throw new IllegalStateException("No se pudieron cargar modelos OCR");
+        }
+        api.setVariable("preserve_interword_spaces","1");
+        return api;
+    }
+
+    private boolean performOfflineOcr(final Uri ocrUri,final String ocrName,final Bitmap source,TessBaseAPI api) {
         try {
-            File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
-            if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
-            copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
-            copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
-            if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
-            api.setVariable("preserve_interword_spaces","1");
             api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
             api.setImage(source);
 
@@ -461,7 +483,6 @@ public final class MainActivity extends Activity {
             });
             return false;
         } finally {
-            api.recycle();
             if(source!=null&&!source.isRecycled()) source.recycle();
         }
     }
