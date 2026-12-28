@@ -7,10 +7,10 @@ Aplicación Android independiente para editar precios visibles en imágenes de p
 - Operación local: el manifest no declara permiso INTERNET.
 - OCR español e inglés automático al abrir cada imagen y al deslizar a la siguiente, con Tesseract4Android y modelos incluidos en el APK; no hace falta pulsar «Extraer».
 - Reconocimiento local del precio y almacenamiento del texto OCR completo para consultar los demás datos visibles; el precio detectado se puede corregir antes de editar.
-- Los originales se leen sin modificarlos. Las imágenes editadas se escriben en una carpeta de destino elegida por el usuario.
+- Los originales se leen sin modificarlos. Al guardar una edición, se crea automáticamente dentro de la carpeta de origen `Imagenes editadas - AAAA-MM-DD`; sólo se guardan allí las imágenes a las que realmente se les guardó una edición.
 
 ## Funciones implementadas
-- Menú inicial para abrir una carpeta de imágenes y elegir por separado el destino de editadas.
+- Menú inicial para abrir una carpeta de imágenes; el destino de las ediciones se crea automáticamente dentro de esa carpeta con la fecha del día, sin pedir una segunda carpeta.
 - Visor de productos a pantalla completa con navegación horizontal por deslizamiento, al estilo de WhatsApp; cada imagen puede editarse antes de pasar a la siguiente.
 - Pantalla final de carpeta editada con miniaturas, previsualización individual y selección múltiple.
 - Recorrido de subcarpetas para encontrar imágenes.
