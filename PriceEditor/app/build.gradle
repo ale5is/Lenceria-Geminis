@@ -20,5 +20,6 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.documentfile:documentfile:1.0.1'
     implementation 'cz.adaptech.tesseract4android:tesseract4android:4.9.0'
 }
