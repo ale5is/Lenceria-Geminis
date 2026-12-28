@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private LinearLayout screenRoot;
     private String currentName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private EditorView editor;
+    private TextView ocrStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
     private final ArrayList<JSONObject> catalog=new ArrayList<>();
 
@@ -97,13 +98,13 @@ public final class MainActivity extends Activity {
         if(editor.getParent() instanceof ViewGroup) ((ViewGroup)editor.getParent()).removeView(editor);
         root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
         TextView name=new TextView(this); name.setText(currentName); name.setGravity(android.view.Gravity.CENTER);
-        name.setPadding(0,6,0,4); root.addView(name);
+        name.setPadding(0,6,0,2); root.addView(name);
+        ocrStatus=new TextView(this); ocrStatus.setTextSize(12); ocrStatus.setTextColor(Color.DKGRAY);
+        ocrStatus.setPadding(4,2,4,6); root.addView(ocrStatus);
         LinearLayout actions=new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL);
         Button type=new Button(this); type.setText("Categoría"); type.setOnClickListener(v->chooseType());
-        Button ocr=new Button(this); ocr.setText("Leer texto"); ocr.setOnClickListener(v->runOfflineOcr());
         Button price=new Button(this); price.setText("Editar precio"); price.setOnClickListener(v->showPriceDialog());
         actions.addView(type,new LinearLayout.LayoutParams(0,-2,1));
-        actions.addView(ocr,new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(price,new LinearLayout.LayoutParams(0,-2,1)); root.addView(actions);
         addButton(root,"Finalizar y revisar carpeta editada",v->showOutputScreen());
         setContentView(root);
@@ -153,6 +154,8 @@ public final class MainActivity extends Activity {
         DocumentFile file=sourceImages.get(index);
         if(!openImage(file.getUri(),file.getName())) return;
         showEditorScreen();
+        if(currentOcr.trim().isEmpty()) runOfflineOcr();
+        else updateOcrStatus("Datos reconocidos automáticamente · Precio: "+(detectedOldPrice.isEmpty()?"por revisar":detectedOldPrice));
     }
 
     private void moveImage(int delta) {
@@ -286,6 +289,10 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private void updateOcrStatus(String value) {
+        if(ocrStatus!=null) ocrStatus.setText(value);
+    }
+
     private void runOfflineOcr() {
         if(editor==null||editor.bitmap==null||currentImageUri==null) { toast("Primero abrí una imagen"); return; }
         final Uri ocrUri=currentImageUri;
@@ -296,7 +303,7 @@ public final class MainActivity extends Activity {
             ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
                 Math.max(1,Math.round(displayed.getHeight()*scale)),true)
             : displayed.copy(Bitmap.Config.ARGB_8888,false);
-        toast("OCR local en ejecución…");
+        updateOcrStatus("Analizando automáticamente precio y datos visibles…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=new TessBaseAPI();
             try {
@@ -310,23 +317,32 @@ public final class MainActivity extends Activity {
                 String price=guessPrice(recognized);
                 runOnUiThread(()->{
                     JSONObject item=findByOriginal(ocrUri.toString());
-                    if(item!=null) {
-                        try {
-                            item.put("ocr",recognized);
-                            if(item.optString("originalPrice","").isEmpty()) item.put("originalPrice",price);
-                            saveCatalog();
-                        } catch(Exception ignored) {}
-                    }
+                    try {
+                        if(item==null) {
+                            item=new JSONObject();
+                            item.put("id",System.currentTimeMillis());
+                            item.put("number",nextNumber());
+                            item.put("name",ocrUri.equals(currentImageUri)?currentName:"articulo");
+                            item.put("originalUri",ocrUri.toString());
+                            item.put("type","Por revisar");
+                            catalog.add(item);
+                        }
+                        item.put("ocr",recognized);
+                        if(item.optString("originalPrice","").isEmpty()&&!price.isEmpty()) item.put("originalPrice",price);
+                        saveCatalog();
+                    } catch(Exception ignored) {}
                     if(ocrUri.equals(currentImageUri)) {
-                        currentOcr=recognized; detectedOldPrice=price;
-                        TextView tv=new TextView(this);
-                        tv.setText(recognized.isEmpty()?"No se detectó texto.":recognized);
-                        tv.setTextIsSelectable(true); tv.setPadding(18,12,18,12);
-                        new AlertDialog.Builder(this).setTitle("Texto reconocido · offline").setView(tv)
-                            .setPositiveButton("Cerrar",null).show();
-                    } else toast("OCR terminado para "+(item==null?"la imagen anterior":item.optString("name","la imagen anterior")));
+                        currentOcr=recognized;
+                        JSONObject saved=findByOriginal(ocrUri.toString());
+                        detectedOldPrice=saved==null?price:saved.optString("originalPrice",price);
+                        updateOcrStatus(recognized.isEmpty()?"No se detectaron textos; podés revisar manualmente.":
+                            "Análisis automático completo · Precio: "+(detectedOldPrice.isEmpty()?"no detectado":detectedOldPrice)+
+                            " · Texto reconocido guardado.");
+                    }
                 });
-            } catch(Exception e) { runOnUiThread(()->toast("OCR: "+e.getMessage())); }
+            } catch(Exception e) { runOnUiThread(()->{
+                if(ocrUri.equals(currentImageUri)) updateOcrStatus("No se pudo completar el OCR: "+e.getMessage());
+            }); }
             finally { api.recycle(); if(source!=displayed&&!source.isRecycled()) source.recycle(); }
         });
     }
