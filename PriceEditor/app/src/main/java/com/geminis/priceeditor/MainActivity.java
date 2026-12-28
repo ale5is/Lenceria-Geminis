@@ -46,6 +46,7 @@ import java.util.regex.Pattern;
 public final class MainActivity extends Activity {
     private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
+    private static final int OCR_ANALYSIS_VERSION=12;
     private static final Pattern CURRENCY_PRICE_PATTERN=Pattern.compile("\\$\\s*([0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![0-9])");
     private Uri sourceTree, currentImageUri;
     private final ArrayList<DocumentFile> sourceImages=new ArrayList<>();
@@ -53,9 +54,9 @@ public final class MainActivity extends Activity {
     private final ArrayList<Uri> selectedEditedUris=new ArrayList<>();
     private int imageIndex=-1;
     private LinearLayout screenRoot;
-    private String currentName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
+    private String currentName="", currentProductName="", currentOcr="", detectedOldPrice="", currentType="Por revisar";
     private EditorView editor;
-    private TextView ocrStatus, scannedStatus;
+    private TextView ocrStatus, scannedStatus, productNameStatus;
     private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
     private final ArrayList<JSONObject> catalog=new ArrayList<>();
     private final HashSet<String> ocrQueued=new HashSet<>();
@@ -107,8 +108,12 @@ public final class MainActivity extends Activity {
         if(editor==null) editor=new EditorView();
         if(editor.getParent() instanceof ViewGroup) ((ViewGroup)editor.getParent()).removeView(editor);
         root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
-        TextView name=new TextView(this); name.setText(currentName); name.setGravity(android.view.Gravity.CENTER);
-        name.setPadding(0,6,0,2); root.addView(name);
+        productNameStatus=new TextView(this);
+        productNameStatus.setGravity(android.view.Gravity.CENTER);
+        productNameStatus.setPadding(4,6,4,4);
+        productNameStatus.setTextSize(15);
+        updateProductNameStatus();
+        root.addView(productNameStatus);
         ocrStatus=new TextView(this); ocrStatus.setTextSize(12); ocrStatus.setTextColor(Color.DKGRAY);
         ocrStatus.setPadding(4,2,4,6); root.addView(ocrStatus);
         LinearLayout actions=new LinearLayout(this); actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -171,7 +176,7 @@ public final class MainActivity extends Activity {
             editor.setDetectedPriceBox((float)cached.optDouble("priceBoxLeft",0), (float)cached.optDouble("priceBoxTop",0),
                 (float)cached.optDouble("priceBoxRight",0), (float)cached.optDouble("priceBoxBottom",0));
         } else editor.clearDetectedPriceBox();
-        if(cached==null||cached.optInt("priceDetectorVersion",0)<11||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
+        if(cached==null||cached.optInt("priceDetectorVersion",0)<OCR_ANALYSIS_VERSION||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
         else if(cached.optBoolean("priceAnalysisError",false)) updateOcrStatus("No se pudo analizar esta imagen · No se repetirá automáticamente");
         else if(cached.optBoolean("priceBoxDetected",false)) updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
         else updateOcrStatus("Imagen ya analizada · No se detectó un precio fiable");
@@ -276,11 +281,12 @@ public final class MainActivity extends Activity {
             Bitmap b=decode(uri);
             if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
             currentImageUri=uri; currentName=name==null?"articulo":name;
-            currentOcr=""; detectedOldPrice=""; currentType="Por revisar";
+            currentProductName=""; currentOcr=""; detectedOldPrice=""; currentType="Por revisar";
             if(editor==null) editor=new EditorView();
             editor.setBitmap(b); editor.setPrice("");
             JSONObject existing=findByOriginal(uri.toString());
             if(existing!=null) {
+                currentProductName=existing.optString("productName","");
                 currentOcr=existing.optString("ocr","");
                 detectedOldPrice=existing.optString("originalPrice","");
                 currentType=existing.optString("type","Por revisar");
@@ -315,6 +321,13 @@ public final class MainActivity extends Activity {
         if(ocrStatus!=null) ocrStatus.setText(value);
     }
 
+    private void updateProductNameStatus() {
+        if(productNameStatus==null) return;
+        if(currentProductName==null||currentProductName.trim().isEmpty())
+            productNameStatus.setText("Nombre del producto: todavía no identificado con confianza");
+        else productNameStatus.setText("Nombre detectado: "+currentProductName);
+    }
+
     private void markOcrFailure(Uri uri,String name) {
         try {
             JSONObject item=findByOriginal(uri.toString());
@@ -327,13 +340,15 @@ public final class MainActivity extends Activity {
                 item.put("type","Por revisar");
                 catalog.add(item);
             }
-            item.put("priceDetectorVersion",11);
+            item.put("priceDetectorVersion",OCR_ANALYSIS_VERSION);
             item.put("priceAnalysisDone",true);
             item.put("priceAnalysisError",true);
+            item.put("productName","");
             item.put("priceBoxDetected",false);
             item.put("originalPrice","");
             saveCatalog();
             updateScannedStatus();
+            if(uri.equals(currentImageUri)) { currentProductName=""; updateProductNameStatus(); }
         } catch(Exception e) {
             android.util.Log.e("PriceEditorOCR","No se pudo guardar el fallo de OCR",e);
         }
@@ -345,7 +360,7 @@ public final class MainActivity extends Activity {
         int scanned=0;
         for(DocumentFile file:sourceImages) {
             JSONObject item=findByOriginal(file.getUri().toString());
-            if(item!=null&&item.optInt("priceDetectorVersion",0)>=11&&item.optBoolean("priceAnalysisDone",false)&&item.optBoolean("priceBoxDetected",false)
+            if(item!=null&&item.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION&&item.optBoolean("priceAnalysisDone",false)&&item.optBoolean("priceBoxDetected",false)
                 &&!item.optString("originalPrice","").trim().isEmpty()) scanned++;
         }
         scannedStatus.setText("Precios escaneados: "+scanned+" de "+sourceImages.size());
@@ -406,7 +421,7 @@ public final class MainActivity extends Activity {
                     Uri uri=file.getUri();
                     String name=file.getName()==null?"articulo":file.getName();
                     JSONObject cached=findByOriginal(uri.toString());
-                    if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=11
+                    if(cached!=null&&cached.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION
                         &&cached.optBoolean("priceAnalysisDone",false)) continue;
                     synchronized(ocrQueued) { if(!ocrQueued.add(uri.toString())) continue; }
                     Bitmap bitmap=null;
@@ -437,10 +452,27 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private static final class OcrLine {
+        final String text;
+        final Rect bounds;
+        final float confidence;
+        OcrLine(String value,Rect rect,float score){text=value;bounds=rect;confidence=score;}
+    }
+
+    private static final class NameDetection {
+        final String value;
+        final float confidence;
+        NameDetection(String name,float score){value=name;confidence=score;}
+    }
+
     private static final class PriceDetection {
         final String price;
         final float[] bounds;
-        PriceDetection(String value,float[] rect){price=value;bounds=rect;}
+        final String productName;
+        final float nameConfidence;
+        PriceDetection(String value,float[] rect,String name,float confidence){
+            price=value; bounds=rect; productName=name; nameConfidence=confidence;
+        }
     }
 
     private TessBaseAPI createOcrApi() throws Exception {
@@ -469,6 +501,7 @@ public final class MainActivity extends Activity {
             final String finalRecognized=recognized;
             final String finalPrice=detection.price;
             final float[] finalPriceBox=detection.bounds;
+            final String finalProductName=detection.productName;
             runOnUiThread(()->{
                 JSONObject item=findByOriginal(ocrUri.toString());
                 try {
@@ -482,7 +515,8 @@ public final class MainActivity extends Activity {
                         catalog.add(item);
                     }
                     item.put("ocr",finalRecognized);
-                    item.put("priceDetectorVersion",11);
+                    item.put("productName",finalProductName);
+                    item.put("priceDetectorVersion",OCR_ANALYSIS_VERSION);
                     item.put("priceAnalysisDone",true);
                     item.put("priceAnalysisError",false);
                     if(!finalPrice.isEmpty()&&finalPriceBox!=null) {
@@ -503,6 +537,8 @@ public final class MainActivity extends Activity {
                 updateScannedStatus();
                 if(ocrUri.equals(currentImageUri)) {
                     currentOcr=finalRecognized;
+                    currentProductName=finalProductName;
+                    updateProductNameStatus();
                     detectedOldPrice=finalPrice;
                     if(finalPriceBox!=null)
                         editor.setDetectedPriceBox(finalPriceBox[0],finalPriceBox[1],finalPriceBox[2],finalPriceBox[3]);
@@ -526,30 +562,34 @@ public final class MainActivity extends Activity {
         }
     }
 
-    // Uses Tesseract's own line and word boxes from the same full-image recognition.
+    // Reuses the single OCR result: line text/confidence for name and price,
+    // then word boxes only for the exact price mask. No second recognition is performed.
     private PriceDetection detectPriceOnPage(TessBaseAPI api,int imageWidth,int imageHeight) {
         ResultIterator iterator=null;
         String bestPrice="";
         Rect bestLine=null;
         float bestConfidence=0f;
+        ArrayList<OcrLine> lines=new ArrayList<>();
         try {
             iterator=api.getResultIterator();
-            if(iterator==null) return new PriceDetection("",null);
+            if(iterator==null) return new PriceDetection("",null,"",0f);
             final int lineLevel=TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE;
             iterator.begin();
             do {
                 String line=iterator.getUTF8Text(lineLevel);
                 Rect bounds=iterator.getBoundingRect(lineLevel);
                 if(line==null||bounds==null||bounds.isEmpty()) continue;
-                String candidate=guessCurrencyPrice(line);
                 float confidence=iterator.confidence(lineLevel);
+                lines.add(new OcrLine(line,new Rect(bounds),confidence));
+                String candidate=guessCurrencyPrice(line);
                 if(!candidate.isEmpty()&&(bestLine==null||confidence>bestConfidence)) {
                     bestPrice=candidate;
                     bestLine=new Rect(bounds);
                     bestConfidence=confidence;
                 }
             } while(iterator.next(lineLevel));
-            if(bestLine==null) return new PriceDetection("",null);
+            NameDetection name=detectProductName(lines,bestLine);
+            if(bestLine==null) return new PriceDetection("",null,name.value,name.confidence);
 
             ArrayList<String> tokens=new ArrayList<>();
             ArrayList<Rect> tokenBounds=new ArrayList<>();
@@ -583,7 +623,7 @@ public final class MainActivity extends Activity {
             }
             if(amount==null) {
                 // Only fall back to the whole OCR line when it is compact enough to be a price label.
-                if(bestLine.width()>imageWidth*0.40f) return new PriceDetection("",null);
+                if(bestLine.width()>imageWidth*0.40f) return new PriceDetection("",null,name.value,name.confidence);
                 amount=new Rect(bestLine);
             }
             Rect union=new Rect(amount);
@@ -600,14 +640,62 @@ public final class MainActivity extends Activity {
             float top=Math.max(0f,union.top-padY);
             float right=Math.min(imageWidth,union.right+padX);
             float bottom=Math.min(imageHeight,union.bottom+padY);
-            if(right<=left||bottom<=top) return new PriceDetection("",null);
-            return new PriceDetection(bestPrice,new float[]{left/imageWidth,top/imageHeight,right/imageWidth,bottom/imageHeight});
+            if(right<=left||bottom<=top) return new PriceDetection("",null,name.value,name.confidence);
+            return new PriceDetection(bestPrice,new float[]{left/imageWidth,top/imageHeight,right/imageWidth,bottom/imageHeight},name.value,name.confidence);
         } catch(Exception e) {
             android.util.Log.w("PriceEditorOCR","No se pudieron leer las coordenadas del precio",e);
-            return new PriceDetection("",null);
+            return new PriceDetection("",null,"",0f);
         } finally {
             if(iterator!=null) iterator.delete();
         }
+    }
+
+    // Candidate scoring uses OCR confidence and relative text size; uncertain names stay blank.
+    private NameDetection detectProductName(ArrayList<OcrLine> lines,Rect priceLine) {
+        if(lines==null||lines.isEmpty()) return new NameDetection("",0f);
+        ArrayList<Integer> heights=new ArrayList<>();
+        for(OcrLine line:lines) if(line.bounds.height()>0) heights.add(line.bounds.height());
+        if(heights.isEmpty()) return new NameDetection("",0f);
+        java.util.Collections.sort(heights);
+        float medianHeight=heights.get(heights.size()/2);
+        String best=""; float bestScore=-1f,bestConfidence=0f;
+        for(OcrLine line:lines) {
+            if(line.confidence<45f||line.bounds==null||line.bounds.isEmpty()) continue;
+            if(priceLine!=null) {
+                Rect overlap=new Rect(line.bounds);
+                if(overlap.intersect(priceLine)&&overlap.height()>=Math.min(line.bounds.height(),priceLine.height())*.45f) continue;
+            }
+            String candidate=cleanProductNameLine(line.text);
+            if(!isPlausibleProductNameLine(candidate)) continue;
+            int words=candidate.split("\\s+").length;
+            float sizeRatio=line.bounds.height()/Math.max(1f,medianHeight);
+            float sizeBonus=Math.min(18f,Math.max(0f,(sizeRatio-.75f)*10f));
+            float wordBonus=words>=2&&words<=4?8f:(words==1?3f:4f);
+            float score=line.confidence*.72f+sizeBonus+wordBonus;
+            if(score>bestScore) { best=candidate; bestScore=score; bestConfidence=line.confidence; }
+        }
+        return bestScore>=44f?new NameDetection(best,bestConfidence):new NameDetection("",0f);
+    }
+
+    private String cleanProductNameLine(String line) {
+        if(line==null) return "";
+        return line.replace('\u00A0',' ').replaceAll("\\s+"," ").trim()
+            .replaceAll("^[\\p{Punct}\\s]+|[\\p{Punct}\\s]+$","");
+    }
+
+    private boolean isPlausibleProductNameLine(String text) {
+        if(text==null||text.length()<4||text.length()>56) return false;
+        String lower=text.toLowerCase(Locale.ROOT);
+        if(lower.matches("^(talle|color|precio|env[ií]o|env[ií]os|stock|whatsapp|instagram|sku|c[oó]digo|ref)(\\s*[:#-].*)?$")) return false;
+        if(lower.startsWith("http://")||lower.startsWith("https://")||lower.startsWith("www.")) return false;
+        int letters=0,digits=0;
+        for(int i=0;i<text.length();i++) {
+            char ch=text.charAt(i);
+            if(Character.isLetter(ch)) letters++;
+            else if(Character.isDigit(ch)) digits++;
+        }
+        int words=text.split("\\s+").length;
+        return letters>=3&&letters>=digits*2&&words<=6;
     }
 
     private String guessCurrencyPrice(String text) {
@@ -642,7 +730,7 @@ public final class MainActivity extends Activity {
                 try {
                     JSONObject item=findByOriginal(currentImageUri.toString());
                     if(item==null) { item=new JSONObject(); item.put("id",System.currentTimeMillis()); item.put("number",nextNumber()); item.put("name",currentName); item.put("originalUri",currentImageUri.toString()); catalog.add(item); }
-                    item.put("type",currentType); item.put("ocr",currentOcr);
+                    item.put("type",currentType); item.put("productName",currentProductName); item.put("ocr",currentOcr);
                     saveCatalog(); d.dismiss(); toast("Tipo guardado: "+currentType);
                 } catch(Exception e) { toast("No se pudo guardar el tipo"); }
             }).setNegativeButton("Cancelar",null).show();
@@ -840,7 +928,7 @@ public final class MainActivity extends Activity {
             item.put("id",old==null?System.currentTimeMillis():old.optLong("id"));
             item.put("type",old==null?currentType:old.optString("type",currentType));
             item.put("number",old==null?nextNumber():old.optInt("number",nextNumber()));
-            item.put("name",currentName); item.put("originalUri",currentImageUri.toString());
+            item.put("name",currentName); item.put("productName",currentProductName); item.put("originalUri",currentImageUri.toString());
             item.put("editedUri",saved.getUri().toString());
             item.put("originalPrice",original); item.put("currentPrice",value);
             item.put("ocr",currentOcr); item.put("version",version);
@@ -866,12 +954,12 @@ public final class MainActivity extends Activity {
     private void showSearchResults(String q) {
         ArrayList<JSONObject> found=new ArrayList<>(); String needle=q.toLowerCase(Locale.ROOT);
         for(JSONObject o:catalog) {
-            String hay=(o.optString("name")+" "+o.optString("ocr")+" "+o.optString("type")+" "+o.optInt("number")+" "+o.optString("currentPrice")).toLowerCase(Locale.ROOT);
+            String hay=(o.optString("productName")+" "+o.optString("name")+" "+o.optString("ocr")+" "+o.optString("type")+" "+o.optInt("number")+" "+o.optString("currentPrice")).toLowerCase(Locale.ROOT);
             if(needle.isEmpty()||hay.contains(needle)) found.add(o);
         }
         if(found.isEmpty()) { toast("No hay artículos coincidentes"); return; }
         String[] labels=new String[found.size()];
-        for(int i=0;i<found.size();i++) { JSONObject o=found.get(i); labels[i]=o.optString("type")+" #"+o.optInt("number")+" · "+o.optString("name")+" · "+o.optString("currentPrice"); }
+        for(int i=0;i<found.size();i++) { JSONObject o=found.get(i); String title=o.optString("productName",o.optString("name")); if(title.trim().isEmpty()) title=o.optString("name"); labels[i]=o.optString("type")+" #"+o.optInt("number")+" · "+title+" · "+o.optString("currentPrice"); }
         new AlertDialog.Builder(this).setTitle("Resultados: "+found.size()).setItems(labels,(d,which)->showPair(found.get(which))).setNegativeButton("Cerrar",null).show();
     }
     private void showPair(JSONObject item) {
@@ -910,10 +998,10 @@ public final class MainActivity extends Activity {
             return c!=0?c:Integer.compare(a.optInt("number"),b.optInt("number"));
         });
         StringBuilder x=new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet ss:Name=\"Catalogo\"><Table>");
-        String[] headers={"Tipo","Número","Artículo","Precio original","Precio actual","Texto reconocido","Imagen original URI","Imagen editada URI"};
+        String[] headers={"Tipo","Número","Nombre del producto","Nombre del archivo","Precio original","Precio actual","Texto reconocido","Imagen original URI","Imagen editada URI"};
         x.append("<Row>"); for(String h:headers)x.append("<Cell><Data ss:Type=\"String\">").append(xml(h)).append("</Data></Cell>"); x.append("</Row>");
         for(JSONObject o:sorted) {
-            String[] vals={o.optString("type"),String.valueOf(o.optInt("number")),o.optString("name"),o.optString("originalPrice"),o.optString("currentPrice"),o.optString("ocr"),o.optString("originalUri"),o.optString("editedUri")};
+            String[] vals={o.optString("type"),String.valueOf(o.optInt("number")),o.optString("productName"),o.optString("name"),o.optString("originalPrice"),o.optString("currentPrice"),o.optString("ocr"),o.optString("originalUri"),o.optString("editedUri")};
             x.append("<Row>"); for(String v:vals)x.append("<Cell><Data ss:Type=\"String\">").append(xml(v)).append("</Data></Cell>"); x.append("</Row>");
         }
         x.append("</Table></Worksheet></Workbook>"); out.write(x.toString().getBytes("UTF-8")); out.flush();
