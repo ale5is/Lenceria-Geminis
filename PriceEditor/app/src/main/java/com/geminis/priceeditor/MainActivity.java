@@ -171,6 +171,7 @@ public final class MainActivity extends Activity {
                 (float)cached.optDouble("priceBoxRight",0), (float)cached.optDouble("priceBoxBottom",0));
         } else editor.clearDetectedPriceBox();
         if(cached==null||cached.optInt("priceDetectorVersion",0)<11||!cached.optBoolean("priceAnalysisDone",false)) runOfflineOcr();
+        else if(cached.optBoolean("priceAnalysisError",false)) updateOcrStatus("No se pudo analizar esta imagen · No se repetirá automáticamente");
         else if(cached.optBoolean("priceBoxDetected",false)) updateOcrStatus("Precio localizado automáticamente · $"+detectedOldPrice);
         else updateOcrStatus("Imagen ya analizada · No se detectó un precio fiable");
     }
@@ -313,6 +314,30 @@ public final class MainActivity extends Activity {
         if(ocrStatus!=null) ocrStatus.setText(value);
     }
 
+    private void markOcrFailure(Uri uri,String name) {
+        try {
+            JSONObject item=findByOriginal(uri.toString());
+            if(item==null) {
+                item=new JSONObject();
+                item.put("id",System.currentTimeMillis());
+                item.put("number",nextNumber());
+                item.put("name",name);
+                item.put("originalUri",uri.toString());
+                item.put("type","Por revisar");
+                catalog.add(item);
+            }
+            item.put("priceDetectorVersion",11);
+            item.put("priceAnalysisDone",true);
+            item.put("priceAnalysisError",true);
+            item.put("priceBoxDetected",false);
+            item.put("originalPrice","");
+            saveCatalog();
+            updateScannedStatus();
+        } catch(Exception e) {
+            android.util.Log.e("PriceEditorOCR","No se pudo guardar el fallo de OCR",e);
+        }
+    }
+
     // Count only source images for which OCR confirmed a currency price.
     private void updateScannedStatus() {
         if(scannedStatus==null) return;
@@ -356,7 +381,10 @@ public final class MainActivity extends Activity {
             } catch(Exception e) {
                 if(!source.isRecycled()) source.recycle();
                 android.util.Log.w("PriceEditorOCR","Análisis de imagen fallido",e);
-                runOnUiThread(()->updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente."));
+                runOnUiThread(()->{
+                    markOcrFailure(uri,name);
+                    updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente.");
+                });
             } finally {
                 if(api!=null) api.recycle();
                 synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
@@ -481,6 +509,7 @@ public final class MainActivity extends Activity {
         } catch(Exception e) {
             android.util.Log.w("PriceEditorOCR","OCR error",e);
             runOnUiThread(()->{
+                markOcrFailure(ocrUri,ocrName);
                 if(ocrUri.equals(currentImageUri))
                     updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente.");
             });
@@ -904,7 +933,14 @@ public final class MainActivity extends Activity {
             }
         } catch(Exception e) { toast("Error: "+e.getMessage()); }
     }
-    @Override protected void onDestroy() { ocrExecutor.shutdownNow(); if(editor!=null&&editor.bitmap!=null&&!editor.bitmap.isRecycled()) editor.bitmap.recycle(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        ocrExecutor.shutdownNow();
+        if(editor!=null) {
+            editor.recyclePatch();
+            if(editor.bitmap!=null&&!editor.bitmap.isRecycled()) editor.bitmap.recycle();
+        }
+        super.onDestroy();
+    }
 
     private final class EditorView extends View {
         Bitmap bitmap; String price="";
