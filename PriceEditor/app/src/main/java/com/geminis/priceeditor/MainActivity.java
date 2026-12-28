@@ -377,7 +377,7 @@ public final class MainActivity extends Activity {
         int scanned=0;
         for(DocumentFile file:sourceImages) {
             JSONObject item=findByOriginal(file.getUri().toString());
-            if(item!=null&&item.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION&&item.optBoolean("priceAnalysisDone",false)) scanned++;
+            if(item!=null&&item.optInt("priceDetectorVersion",0)>=OCR_ANALYSIS_VERSION&&item.optBoolean("priceAnalysisDone",false)&&!item.optBoolean("priceAnalysisError",false)) scanned++;
         }
         scannedStatus.setText("Textos analizados: "+scanned+" de "+sourceImages.size());
     }
@@ -787,6 +787,7 @@ public final class MainActivity extends Activity {
 
     private void showPriceDialog() {
         if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
+        editor.setPrice("");
         if(currentPriceCandidates!=null&&currentPriceCandidates.length()>1) {
             String[] choices=new String[currentPriceCandidates.length()];
             for(int i=0;i<choices.length;i++) { JSONObject candidate=currentPriceCandidates.optJSONObject(i); choices[i]=(i+1)+". "+(candidate==null?"":candidate.optString("value","")); }
@@ -1175,8 +1176,9 @@ public final class MainActivity extends Activity {
                 c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint); return;
             }
             calculateRect(); c.drawBitmap(bitmap,null,imageRect,imagePaint);
-            if(!price.isEmpty()&&hasDetectedPriceBox){
-                RectF rect=overlayRect(); c.drawRect(rect,coverPaint); drawPriceText(c,rect,price);
+            if(hasDetectedPriceBox){
+                RectF rect=overlayRect(); c.drawRect(rect,coverPaint);
+                if(!price.isEmpty()) drawPriceText(c,rect,price);
             }
         }
         @Override public boolean onTouchEvent(MotionEvent e){
