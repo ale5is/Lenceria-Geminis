@@ -336,10 +336,17 @@ public final class MainActivity extends Activity {
         final Bitmap displayed=editor.bitmap;
         final int max=Math.max(displayed.getWidth(),displayed.getHeight());
         final float scale=max>1600?1600f/max:1f;
-        final Bitmap source=scale<1f
-            ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
-                Math.max(1,Math.round(displayed.getHeight()*scale)),true)
-            : displayed.copy(Bitmap.Config.ARGB_8888,false);
+        final Bitmap source;
+        try {
+            source=scale<1f
+                ? Bitmap.createScaledBitmap(displayed,Math.max(1,Math.round(displayed.getWidth()*scale)),
+                    Math.max(1,Math.round(displayed.getHeight()*scale)),true)
+                : displayed.copy(Bitmap.Config.ARGB_8888,false);
+        } catch(OutOfMemoryError error) {
+            synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
+            updateOcrStatus("No hay memoria suficiente para analizar esta imagen.");
+            return;
+        }
         updateOcrStatus("Analizando una vez…");
         ocrExecutor.execute(()->{
             TessBaseAPI api=null;
@@ -352,9 +359,6 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->updateOcrStatus("No se pudo analizar esta imagen. No se repetirá automáticamente."));
             } finally {
                 if(api!=null) api.recycle();
-                synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
-            }
-        });            } finally {
                 synchronized(ocrQueued) { ocrQueued.remove(uri.toString()); }
             }
         });
