@@ -383,7 +383,11 @@ public final class MainActivity extends Activity {
         int bestScore=Integer.MIN_VALUE;
         int candidateCount=0;
         java.util.HashSet<String> seen=new java.util.HashSet<>();
-        for(String line:text.split("\\r?\\n")) {
+        String[] lines=text.split("\\r?\\n");
+        for(int lineIndex=0;lineIndex<lines.length;lineIndex++) {
+            String line=lines[lineIndex];
+            String signalContext=(lineIndex>0?lines[lineIndex-1]+" ":"")+line+
+                (lineIndex+1<lines.length?" "+lines[lineIndex+1]:"");
             Matcher m=number.matcher(line);
             while(m.find()) {
                 String raw=m.group();
@@ -394,15 +398,15 @@ public final class MainActivity extends Activity {
                 if(amount<1000L||amount>999999999L) continue;
                 candidateCount++;
                 int from=Math.max(0,m.start()-28), to=Math.min(line.length(),m.end()+28);
-                String nearby=line.substring(from,to);
+                String candidateContext=line.substring(from,to);
                 int score=0;
                 if(currency.matcher(raw).find()) score+=9;
-                if(currency.matcher(nearby).find()) score+=6;
-                if(priceContext.matcher(nearby).find()) score+=8;
+                if(currency.matcher(signalContext).find()) score+=6;
+                if(priceContext.matcher(signalContext).find()) score+=8;
                 if(raw.matches(".*[., ][0-9]{3}.*")) score+=3;
                 if(line.trim().equals(raw.trim())) score+=2;
-                if(excluded.matcher(nearby).find()) score-=18;
-                if(nearby.matches(".*[0-9]{2}[/.-][0-9]{2}[/.-][0-9]{2,4}.*")) score-=10;
+                if(excluded.matcher(candidateContext).find()) score-=18;
+                if(candidateContext.matches(".*[0-9]{2}[/.-][0-9]{2}[/.-][0-9]{2,4}.*")) score-=10;
                 if(digits.length()>=7) score-=1;
                 if(score>bestScore) { bestScore=score; best=digits; }
             }
