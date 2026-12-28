@@ -11,275 +11,340 @@ import android.graphics.Paint;
 import android.graphics.RectF;
 import android.net.Uri;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import androidx.documentfile.provider.DocumentFile;
 import com.googlecode.tesseract.android.TessBaseAPI;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_IMAGE = 10, SAVE_IMAGE = 11;
+    private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
+    private static final String PREFS="priceeditor_catalog", KEY="items";
+    private Uri sourceTree, outputTree, currentImageUri;
+    private String currentName="", currentOcr="", detectedOldPrice="";
     private EditorView editor;
-    private String newPrice = "0";
-    private final ExecutorService ocrExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService ocrExecutor=Executors.newSingleThreadExecutor();
+    private final ArrayList<JSONObject> catalog=new ArrayList<>();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        LinearLayout root = new LinearLayout(this);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(16, 18, 16, 16);
-        root.setBackgroundColor(Color.WHITE);
-        TextView title = new TextView(this);
-        title.setText("PriceEditor · Lencería Géminis");
-        title.setTextSize(21);
-        title.setTextColor(Color.rgb(55, 35, 50));
-        root.addView(title);
-        TextView hint = new TextView(this);
-        hint.setText("Importá una imagen. Editá el precio y arrastrá el recuadro para ubicarlo. El original no se modifica.");
-        hint.setTextSize(14);
-        hint.setPadding(0, 8, 0, 10);
-        root.addView(hint);
-        editor = new EditorView();
-        root.addView(editor, new LinearLayout.LayoutParams(-1, 0, 1));
-        Button pick = new Button(this);
-        pick.setText("Seleccionar imagen");
-        pick.setOnClickListener(v -> {
-            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("image/*");
-            startActivityForResult(i, PICK_IMAGE);
-        });
-        root.addView(pick);
-        Button ocr = new Button(this);
-        ocr.setText("Leer texto de la imagen (offline)");
-        ocr.setOnClickListener(v -> runOfflineOcr());
-        root.addView(ocr);
-        Button edit = new Button(this);
-        edit.setText("Editar precio");
-        edit.setOnClickListener(v -> showPriceDialog());
-        root.addView(edit);
-        Button save = new Button(this);
-        save.setText("Exportar imagen editada");
-        save.setOnClickListener(v -> {
-            if (editor.bitmap == null) {
-                Toast.makeText(this, "Primero seleccioná una imagen", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            i.addCategory(Intent.CATEGORY_OPENABLE);
-            i.setType("image/png");
-            i.putExtra(Intent.EXTRA_TITLE, "priceeditor-editado.png");
-            startActivityForResult(i, SAVE_IMAGE);
-        });
-        root.addView(save);
+        sourceTree=readUri("source"); outputTree=readUri("output");
+        loadCatalog();
+        LinearLayout root=new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(14,14,14,14); root.setBackgroundColor(Color.WHITE);
+        TextView title=new TextView(this); title.setText("PriceEditor · Lencería Géminis");
+        title.setTextSize(21); title.setTextColor(Color.rgb(55,35,50)); root.addView(title);
+        TextView help=new TextView(this);
+        help.setText("Elegí una carpeta de originales y otra para guardar las imágenes editadas. Los originales nunca se modifican.");
+        help.setPadding(0,6,0,8); root.addView(help);
+        editor=new EditorView(); root.addView(editor,new LinearLayout.LayoutParams(-1,0,1));
+        addButton(root,"Elegir carpeta de originales",v->chooseFolder(PICK_SOURCE_FOLDER));
+        addButton(root,"Elegir carpeta de editados",v->chooseFolder(PICK_OUTPUT_FOLDER));
+        addButton(root,"Ver imágenes de la carpeta",v->showFolderImages());
+        addButton(root,"Leer textos de la imagen (offline)",v->runOfflineOcr());
+        addButton(root,"Editar / volver a editar precio",v->showPriceDialog());
+        addButton(root,"Buscar artículo (original + editado)",v->showSearchDialog());
+        addButton(root,"Exportar planilla Excel (.xls)",v->exportSheet());
         setContentView(root);
     }
 
-    private void runOfflineOcr() {
-        if (editor.bitmap == null) {
-            Toast.makeText(this, "Primero seleccioná una imagen", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        final Bitmap source = editor.bitmap;
-        Toast.makeText(this, "Leyendo imagen localmente…", Toast.LENGTH_SHORT).show();
-        ocrExecutor.execute(() -> {
-            TessBaseAPI api = new TessBaseAPI();
-            try {
-                File base = new File(getFilesDir(), "tesseract");
-                File data = new File(base, "tessdata");
-                if (!data.exists() && !data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
-                copyAssetIfMissing("tessdata/spa.traineddata", new File(data, "spa.traineddata"));
-                copyAssetIfMissing("tessdata/eng.traineddata", new File(data, "eng.traineddata"));
-                Bitmap input = source;
-                int maxSide = Math.max(source.getWidth(), source.getHeight());
-                if (maxSide > 1600) {
-                    float scale = 1600f / maxSide;
-                    input = Bitmap.createScaledBitmap(source,
-                        Math.max(1, Math.round(source.getWidth() * scale)),
-                        Math.max(1, Math.round(source.getHeight() * scale)), true);
-                }
-                if (!api.init(base.getAbsolutePath(), "spa+eng")) {
-                    throw new IllegalStateException("No se pudieron cargar los modelos OCR");
-                }
-                api.setImage(input);
-                String recognized = api.getUTF8Text();
-                if (input != source) input.recycle();
-                runOnUiThread(() -> {
-                    TextView result = new TextView(MainActivity.this);
-                    result.setText(recognized == null || recognized.trim().isEmpty()
-                        ? "No se detectó texto legible." : recognized);
-                    result.setTextIsSelectable(true);
-                    result.setTextSize(16);
-                    result.setPadding(20, 12, 20, 12);
-                    new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("Texto reconocido · procesamiento local")
-                        .setView(result)
-                        .setPositiveButton("Cerrar", null)
-                        .show();
-                });
-            } catch (Exception ex) {
-                runOnUiThread(() -> Toast.makeText(MainActivity.this,
-                    "No se pudo leer la imagen: " + ex.getMessage(), Toast.LENGTH_LONG).show());
-            } finally {
-                api.recycle();
+    private interface Click { void run(View v); }
+    private void addButton(LinearLayout root,String label,Click click) {
+        Button b=new Button(this); b.setText(label); b.setOnClickListener(v->click.run(v)); root.addView(b);
+    }
+    private void chooseFolder(int request) {
+        Intent i=new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(i,request);
+    }
+    private Uri readUri(String key) {
+        String s=getSharedPreferences(PREFS,0).getString(key,null);
+        return s==null?null:Uri.parse(s);
+    }
+    private void persistUri(String key,Uri uri) {
+        getSharedPreferences(PREFS,0).edit().putString(key,uri.toString()).apply();
+    }
+    private void loadCatalog() {
+        catalog.clear();
+        try {
+            JSONArray a=new JSONArray(getSharedPreferences(PREFS,0).getString(KEY,"[]"));
+            for(int i=0;i<a.length();i++) catalog.add(a.getJSONObject(i));
+        } catch(Exception ignored) {}
+    }
+    private void saveCatalog() {
+        JSONArray a=new JSONArray(); for(JSONObject o:catalog) a.put(o);
+        getSharedPreferences(PREFS,0).edit().putString(KEY,a.toString()).apply();
+    }
+    private DocumentFile folder(Uri tree) { return tree==null?null:DocumentFile.fromTreeUri(this,tree); }
+
+    private void showFolderImages() {
+        DocumentFile dir=folder(sourceTree);
+        if(dir==null || !dir.isDirectory()) { chooseFolder(PICK_SOURCE_FOLDER); return; }
+        ArrayList<DocumentFile> images=new ArrayList<>();
+        for(DocumentFile f:dir.listFiles()) if(f.isFile() && f.getType()!=null && f.getType().startsWith("image/")) images.add(f);
+        if(images.isEmpty()) { toast("No encontré imágenes en esa carpeta"); return; }
+        String[] names=new String[images.size()];
+        for(int i=0;i<images.size();i++) names[i]=images.get(i).getName();
+        new AlertDialog.Builder(this).setTitle("Imágenes · "+images.size())
+            .setItems(names,(d,which)->openImage(images.get(which).getUri(),images.get(which).getName()))
+            .setNegativeButton("Cerrar",null).show();
+    }
+    private void openImage(Uri uri,String name) {
+        try {
+            Bitmap b=decode(uri);
+            if(b==null) throw new IllegalStateException("No se pudo leer la imagen");
+            currentImageUri=uri; currentName=name==null?"articulo":name;
+            currentOcr=""; detectedOldPrice="";
+            editor.setBitmap(b); editor.setPrice("");
+            JSONObject existing=findByOriginal(uri.toString());
+            if(existing!=null) {
+                currentOcr=existing.optString("ocr","");
+                detectedOldPrice=existing.optString("originalPrice","");
+                editor.setPrice(existing.optString("currentPrice",""));
             }
+        } catch(Exception e) { toast("Error al abrir: "+e.getMessage()); }
+    }
+    private Bitmap decode(Uri uri) throws Exception {
+        InputStream in=getContentResolver().openInputStream(uri);
+        if(in==null) return null;
+        try { return BitmapFactory.decodeStream(in); } finally { in.close(); }
+    }
+    private JSONObject findByOriginal(String uri) {
+        for(JSONObject o:catalog) if(uri.equals(o.optString("originalUri"))) return o;
+        return null;
+    }
+
+    private void runOfflineOcr() {
+        if(editor.bitmap==null) { toast("Primero abrí una imagen"); return; }
+        final Bitmap source=editor.bitmap;
+        toast("OCR local en ejecución…");
+        ocrExecutor.execute(()->{
+            TessBaseAPI api=new TessBaseAPI();
+            try {
+                File base=new File(getFilesDir(),"tesseract"), data=new File(base,"tessdata");
+                if(!data.exists()&&!data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
+                copyAssetIfMissing("tessdata/spa.traineddata",new File(data,"spa.traineddata"));
+                copyAssetIfMissing("tessdata/eng.traineddata",new File(data,"eng.traineddata"));
+                Bitmap input=source;
+                int max=Math.max(source.getWidth(),source.getHeight());
+                if(max>1400) { float s=1400f/max; input=Bitmap.createScaledBitmap(source,Math.max(1,Math.round(source.getWidth()*s)),Math.max(1,Math.round(source.getHeight()*s)),true); }
+                if(!api.init(base.getAbsolutePath(),"spa+eng")) throw new IllegalStateException("No se pudieron cargar modelos OCR");
+                api.setImage(input); String text=api.getUTF8Text();
+                if(input!=source) input.recycle();
+                String price=guessPrice(text==null?"":text);
+                runOnUiThread(()->{
+                    currentOcr=text==null?"":text; detectedOldPrice=price;
+                    JSONObject item=currentImageUri==null?null:findByOriginal(currentImageUri.toString());
+                    if(item!=null) { try { item.put("ocr",currentOcr); if(item.optString("originalPrice","").isEmpty()) item.put("originalPrice",price); saveCatalog(); } catch(Exception ignored){} }
+                    TextView tv=new TextView(this); tv.setText(currentOcr.isEmpty()?"No se detectó texto.":currentOcr); tv.setTextIsSelectable(true); tv.setPadding(18,12,18,12);
+                    new AlertDialog.Builder(this).setTitle("Texto reconocido · offline").setView(tv).setPositiveButton("Cerrar",null).show();
+                });
+            } catch(Exception e) { runOnUiThread(()->toast("OCR: "+e.getMessage())); }
+            finally { api.recycle(); }
         });
     }
-
-    private void copyAssetIfMissing(String assetPath, File target) throws Exception {
-        if (target.isFile() && target.length() > 0) return;
-        InputStream in = getAssets().open(assetPath);
-        FileOutputStream out = new FileOutputStream(target);
-        byte[] buffer = new byte[8192];
-        int count;
-        try {
-            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
-            out.getFD().sync();
-        } finally {
-            in.close();
-            out.close();
-        }
+    private String guessPrice(String text) {
+        Matcher m=Pattern.compile("(?i)(?:\\$\\s*)?([0-9]{1,3}(?:[.,][0-9]{3})+(?:[.,][0-9]{2})?|[0-9]{3,})(?:\\s*(?:ARS| pesos))?").matcher(text);
+        String best="";
+        while(m.find()) { String v=m.group(); if(v.length()>best.length()) best=v.trim(); }
+        return best;
     }
-
-    @Override protected void onDestroy() {
-        ocrExecutor.shutdownNow();
-        super.onDestroy();
+    private void copyAssetIfMissing(String asset,File target) throws Exception {
+        if(target.isFile()&&target.length()>0)return;
+        InputStream in=getAssets().open(asset); FileOutputStream out=new FileOutputStream(target);
+        byte[] buf=new byte[8192]; int n;
+        try { while((n=in.read(buf))!=-1)out.write(buf,0,n); out.getFD().sync(); }
+        finally { in.close(); out.close(); }
     }
 
     private void showPriceDialog() {
-        if (editor.bitmap == null) {
-            Toast.makeText(this, "Primero seleccioná una imagen", Toast.LENGTH_SHORT).show();
-            return;
+        if(editor.bitmap==null||currentImageUri==null) { toast("Primero abrí un artículo"); return; }
+        JSONObject old=findByOriginal(currentImageUri.toString());
+        String original=old==null?detectedOldPrice:old.optString("originalPrice",detectedOldPrice);
+        String latest=old==null?"":old.optString("currentPrice","");
+        LinearLayout box=new LinearLayout(this); box.setPadding(20,8,20,4); box.setOrientation(LinearLayout.VERTICAL);
+        TextView preview=new TextView(this);
+        preview.setText("Precio anterior detectado: "+(original.isEmpty()?"No detectado":original)+"\nÚltimo precio editado: "+(latest.isEmpty()?"Todavía no editado":latest));
+        box.addView(preview);
+        EditText field=new EditText(this); field.setSingleLine(true); field.setInputType(8194); field.setHint("Nuevo precio"); field.setText(latest); box.addView(field);
+        new AlertDialog.Builder(this).setTitle("Editar precio").setView(box).setNegativeButton("Cancelar",null)
+            .setPositiveButton("Guardar edición",(d,w)->saveEditedPrice(field.getText().toString().trim(),original)).show();
+    }
+    private void saveEditedPrice(String value,String original) {
+        if(value.isEmpty()) { toast("Ingresá un precio"); return; }
+        DocumentFile outDir=folder(outputTree);
+        if(outDir==null||!outDir.isDirectory()) { toast("Elegí primero la carpeta de editados"); chooseFolder(PICK_OUTPUT_FOLDER); return; }
+        try {
+            int version=1; JSONObject old=findByOriginal(currentImageUri.toString());
+            if(old!=null) version=old.optInt("version",0)+1;
+            String base=currentName.replaceAll("\\.[^.]+$","");
+            String filename=base+"_editado_"+String.format(Locale.ROOT,"%03d",version)+".png";
+            DocumentFile file=outDir.createFile("image/png",filename);
+            if(file==null) throw new IllegalStateException("No se pudo crear archivo en carpeta de editados");
+            Bitmap rendered=editor.renderExport(value);
+            OutputStream stream=getContentResolver().openOutputStream(file.getUri(),"w");
+            if(stream==null) throw new IllegalStateException("No se pudo escribir imagen");
+            try { if(!rendered.compress(Bitmap.CompressFormat.PNG,100,stream)) throw new IllegalStateException("Falló la codificación PNG"); stream.flush(); }
+            finally { stream.close(); rendered.recycle(); }
+            JSONObject item=old==null?new JSONObject():old;
+            item.put("id",old==null?System.currentTimeMillis():old.optLong("id"));
+            item.put("type",old==null?"Por revisar":old.optString("type","Por revisar"));
+            item.put("number",old==null?nextNumber():old.optInt("number",nextNumber()));
+            item.put("name",currentName); item.put("originalUri",currentImageUri.toString());
+            item.put("editedUri",file.getUri().toString());
+            item.put("originalPrice",original); item.put("currentPrice",value);
+            item.put("ocr",currentOcr); item.put("version",version);
+            if(old==null) catalog.add(item);
+            saveCatalog(); editor.setPrice(value);
+            toast("Guardado en la carpeta de editados: "+filename);
+        } catch(Exception e) { toast("No se pudo guardar: "+e.getMessage()); }
+    }
+    private int nextNumber() { int n=1; for(JSONObject o:catalog)n=Math.max(n,o.optInt("number",0)+1); return n; }
+
+    private void showSearchDialog() {
+        EditText query=new EditText(this); query.setHint("Nombre, texto OCR, tipo o número");
+        LinearLayout box=new LinearLayout(this); box.setPadding(18,8,18,4); box.setOrientation(LinearLayout.VERTICAL); box.addView(query);
+        new AlertDialog.Builder(this).setTitle("Buscar artículo").setView(box)
+            .setPositiveButton("Buscar",(d,w)->showSearchResults(query.getText().toString().trim()))
+            .setNegativeButton("Cerrar",null).show();
+    }
+    private void showSearchResults(String q) {
+        ArrayList<JSONObject> found=new ArrayList<>(); String needle=q.toLowerCase(Locale.ROOT);
+        for(JSONObject o:catalog) {
+            String hay=(o.optString("name")+" "+o.optString("ocr")+" "+o.optString("type")+" "+o.optInt("number")+" "+o.optString("currentPrice")).toLowerCase(Locale.ROOT);
+            if(needle.isEmpty()||hay.contains(needle)) found.add(o);
         }
-        EditText field = new EditText(this);
-        field.setSingleLine(true);
-        field.setInputType(8194);
-        field.setHint("Nuevo precio");
-        field.setText(newPrice.equals("0") ? "" : newPrice);
-        new AlertDialog.Builder(this).setTitle("Nuevo precio")
-            .setView(field)
-            .setNegativeButton("Cancelar", null)
-            .setPositiveButton("Aplicar", (d, w) -> {
-                String value = field.getText().toString().trim();
-                if (value.length() == 0) return;
-                newPrice = value;
-                editor.setPrice(value);
-            }).show();
+        if(found.isEmpty()) { toast("No hay artículos coincidentes"); return; }
+        String[] labels=new String[found.size()];
+        for(int i=0;i<found.size();i++) { JSONObject o=found.get(i); labels[i]=o.optString("type")+" #"+o.optInt("number")+" · "+o.optString("name")+" · "+o.optString("currentPrice"); }
+        new AlertDialog.Builder(this).setTitle("Resultados: "+found.size()).setItems(labels,(d,which)->showPair(found.get(which))).setNegativeButton("Cerrar",null).show();
+    }
+    private void showPair(JSONObject item) {
+        try {
+            LinearLayout pair=new LinearLayout(this); pair.setOrientation(LinearLayout.HORIZONTAL);
+            ImageView original=new ImageView(this), edited=new ImageView(this);
+            original.setAdjustViewBounds(true); edited.setAdjustViewBounds(true);
+            original.setImageBitmap(decode(Uri.parse(item.getString("originalUri"))));
+            String editUri=item.optString("editedUri","");
+            if(!editUri.isEmpty()) edited.setImageBitmap(decode(Uri.parse(editUri)));
+            pair.addView(original,new LinearLayout.LayoutParams(0,360,1));
+            pair.addView(edited,new LinearLayout.LayoutParams(0,360,1));
+            TextView detail=new TextView(this);
+            detail.setText("ORIGINAL                         EDITADO\nTipo: "+item.optString("type")+" #"+item.optInt("number")+"\nPrecio anterior: "+item.optString("originalPrice")+"\nPrecio actual: "+item.optString("currentPrice")+"\n"+item.optString("ocr"));
+            LinearLayout wrap=new LinearLayout(this); wrap.setOrientation(LinearLayout.VERTICAL); wrap.addView(pair); wrap.addView(detail);
+            new AlertDialog.Builder(this).setTitle(item.optString("name")).setView(wrap)
+                .setPositiveButton("Volver a editar",(d,w)->openImage(Uri.parse(item.optString("originalUri")),item.optString("name")))
+                .setNegativeButton("Cerrar",null).show();
+        } catch(Exception e) { toast("No se pudieron mostrar las imágenes: "+e.getMessage()); }
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        try {
-            if (requestCode == PICK_IMAGE) {
-                InputStream in = getContentResolver().openInputStream(uri);
-                Bitmap loaded = BitmapFactory.decodeStream(in);
-                if (in != null) in.close();
-                if (loaded == null) throw new IllegalArgumentException("Formato de imagen no compatible");
-                editor.setBitmap(loaded);
-            } else if (requestCode == SAVE_IMAGE && editor.bitmap != null) {
-                OutputStream out = getContentResolver().openOutputStream(uri);
-                if (out == null) throw new IllegalStateException("No se pudo abrir el destino");
-                editor.renderExport().compress(Bitmap.CompressFormat.PNG, 100, out);
-                out.close();
-                Toast.makeText(this, "Imagen exportada", Toast.LENGTH_LONG).show();
-            }
-        } catch (Exception e) {
-            Toast.makeText(this, "No se pudo completar: " + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
+    private void exportSheet() {
+        if(catalog.isEmpty()) { toast("Todavía no hay artículos guardados"); return; }
+        Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT); i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/vnd.ms-excel"); i.putExtra(Intent.EXTRA_TITLE,"PriceEditor-catalogo.xls");
+        startActivityForResult(i,EXPORT_SHEET);
     }
+    private String xml(String s) {
+        if(s==null)return "";
+        return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"","&quot;").replace("'","&apos;");
+    }
+    private void writeExcel(OutputStream out) throws Exception {
+        ArrayList<JSONObject> sorted=new ArrayList<>(catalog);
+        java.util.Collections.sort(sorted,(a,b)->{
+            int c=a.optString("type","Por revisar").compareToIgnoreCase(b.optString("type","Por revisar"));
+            return c!=0?c:Integer.compare(a.optInt("number"),b.optInt("number"));
+        });
+        StringBuilder x=new StringBuilder("<?xml version=\"1.0\" encoding=\"UTF-8\"?><?mso-application progid=\"Excel.Sheet\"?><Workbook xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\" xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"><Worksheet ss:Name=\"Catalogo\"><Table>");
+        String[] headers={"Tipo","Número","Artículo","Precio original","Precio actual","Texto reconocido","Imagen original URI","Imagen editada URI"};
+        x.append("<Row>"); for(String h:headers)x.append("<Cell><Data ss:Type=\"String\">").append(xml(h)).append("</Data></Cell>"); x.append("</Row>");
+        for(JSONObject o:sorted) {
+            String[] vals={o.optString("type"),String.valueOf(o.optInt("number")),o.optString("name"),o.optString("originalPrice"),o.optString("currentPrice"),o.optString("ocr"),o.optString("originalUri"),o.optString("editedUri")};
+            x.append("<Row>"); for(String v:vals)x.append("<Cell><Data ss:Type=\"String\">").append(xml(v)).append("</Data></Cell>"); x.append("</Row>");
+        }
+        x.append("</Table></Worksheet></Workbook>"); out.write(x.toString().getBytes("UTF-8")); out.flush();
+    }
+    private void toast(String s) { Toast.makeText(this,s,Toast.LENGTH_LONG).show(); }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if(result!=RESULT_OK||data==null)return;
+        Uri uri=data.getData(); if(uri==null)return;
+        try {
+            if(request==PICK_SOURCE_FOLDER||request==PICK_OUTPUT_FOLDER) {
+                getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+                if(request==PICK_SOURCE_FOLDER) { sourceTree=uri; persistUri("source",uri); }
+                else { outputTree=uri; persistUri("output",uri); }
+                toast("Carpeta guardada");
+            } else if(request==EXPORT_SHEET) {
+                OutputStream out=getContentResolver().openOutputStream(uri,"w");
+                if(out==null)throw new IllegalStateException("No se pudo crear planilla");
+                try { writeExcel(out); } finally { out.close(); }
+                toast("Planilla Excel exportada");
+            }
+        } catch(Exception e) { toast("Error: "+e.getMessage()); }
+    }
+    @Override protected void onDestroy() { ocrExecutor.shutdownNow(); super.onDestroy(); }
 
     private final class EditorView extends View {
-        Bitmap bitmap;
-        String price = "";
-        float boxX = 0.5f, boxY = 0.72f, boxW = 0.34f, boxH = 0.12f;
-        final Paint imagePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-        final Paint boxPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final Paint textPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        final RectF imageRect = new RectF();
-        float downX, downY;
-        boolean dragging;
-
-        EditorView() { super(MainActivity.this); setLayerType(View.LAYER_TYPE_SOFTWARE, null); }
-        void setBitmap(Bitmap b) { bitmap = b; invalidate(); }
-        void setPrice(String p) { price = p; invalidate(); }
-
-        private void calculateRect() {
-            if (bitmap == null) return;
-            float scale = Math.min(getWidth() / (float) bitmap.getWidth(), getHeight() / (float) bitmap.getHeight());
-            float w = bitmap.getWidth() * scale, h = bitmap.getHeight() * scale;
-            float left = (getWidth() - w) / 2f, top = (getHeight() - h) / 2f;
-            imageRect.set(left, top, left + w, top + h);
+        Bitmap bitmap; String price="";
+        float boxX=.5f,boxY=.72f,boxW=.34f,boxH=.12f,downX,downY;
+        final Paint imagePaint=new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG);
+        final Paint boxPaint=new Paint(Paint.ANTI_ALIAS_FLAG),textPaint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        final RectF imageRect=new RectF(); boolean dragging;
+        EditorView(){super(MainActivity.this);setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
+        void setBitmap(Bitmap b){bitmap=b;invalidate();}
+        void setPrice(String p){price=p;invalidate();}
+        void calculateRect(){
+            if(bitmap==null)return;
+            float scale=Math.min(getWidth()/(float)bitmap.getWidth(),getHeight()/(float)bitmap.getHeight());
+            float w=bitmap.getWidth()*scale,h=bitmap.getHeight()*scale;
+            imageRect.set((getWidth()-w)/2,(getHeight()-h)/2,(getWidth()+w)/2,(getHeight()+h)/2);
         }
-
-        @Override protected void onDraw(Canvas c) {
-            super.onDraw(c);
-            c.drawColor(Color.rgb(244, 242, 244));
-            if (bitmap == null) {
-                textPaint.setColor(Color.DKGRAY); textPaint.setTextSize(16);
-                c.drawText("La imagen aparecerá aquí", 20, Math.max(35, getHeight()/2f), textPaint);
-                return;
-            }
-            calculateRect();
-            c.drawBitmap(bitmap, null, imageRect, imagePaint);
-            if (price.length() > 0) {
-                RectF r = overlayRect();
-                boxPaint.setColor(Color.WHITE); boxPaint.setStyle(Paint.Style.FILL); c.drawRect(r, boxPaint);
-                boxPaint.setColor(Color.rgb(180, 30, 70)); boxPaint.setStyle(Paint.Style.STROKE); boxPaint.setStrokeWidth(2); c.drawRect(r, boxPaint);
-                textPaint.setColor(Color.BLACK); textPaint.setTextAlign(Paint.Align.CENTER);
-                textPaint.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
-                textPaint.setTextSize(Math.max(12, r.height() * 0.62f));
-                c.drawText(price, r.centerX(), r.centerY() - (textPaint.ascent()+textPaint.descent())/2f, textPaint);
+        @Override protected void onDraw(Canvas c){
+            super.onDraw(c);c.drawColor(Color.rgb(244,242,244));
+            if(bitmap==null){textPaint.setColor(Color.DKGRAY);textPaint.setTextSize(16);c.drawText("Elegí la carpeta y abrí un artículo",16,Math.max(35,getHeight()/2f),textPaint);return;}
+            calculateRect();c.drawBitmap(bitmap,null,imageRect,imagePaint);
+            if(!price.isEmpty()){
+                RectF r=overlayRect();boxPaint.setStyle(Paint.Style.FILL);boxPaint.setColor(Color.WHITE);c.drawRect(r,boxPaint);
+                boxPaint.setStyle(Paint.Style.STROKE);boxPaint.setColor(Color.rgb(180,30,70));boxPaint.setStrokeWidth(2);c.drawRect(r,boxPaint);
+                textPaint.setColor(Color.BLACK);textPaint.setTextAlign(Paint.Align.CENTER);textPaint.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+                textPaint.setTextSize(Math.max(12,r.height()*.62f));c.drawText(price,r.centerX(),r.centerY()-(textPaint.ascent()+textPaint.descent())/2,textPaint);
             }
         }
-
-        private RectF overlayRect() {
-            float x = imageRect.left + boxX * imageRect.width();
-            float y = imageRect.top + boxY * imageRect.height();
-            return new RectF(x, y, x + boxW * imageRect.width(), y + boxH * imageRect.height());
+        RectF overlayRect(){float x=imageRect.left+boxX*imageRect.width(),y=imageRect.top+boxY*imageRect.height();return new RectF(x,y,x+boxW*imageRect.width(),y+boxH*imageRect.height());}
+        @Override public boolean onTouchEvent(MotionEvent e){
+            if(bitmap==null||price.isEmpty())return false;
+            if(e.getAction()==MotionEvent.ACTION_DOWN){dragging=overlayRect().contains(e.getX(),e.getY());downX=e.getX();downY=e.getY();return true;}
+            if(e.getAction()==MotionEvent.ACTION_MOVE&&dragging){boxX=clamp(boxX+(e.getX()-downX)/Math.max(1,imageRect.width()),0,1-boxW);boxY=clamp(boxY+(e.getY()-downY)/Math.max(1,imageRect.height()),0,1-boxH);downX=e.getX();downY=e.getY();invalidate();return true;}
+            if(e.getAction()==MotionEvent.ACTION_UP){dragging=false;return true;}return true;
         }
-
-        @Override public boolean onTouchEvent(MotionEvent e) {
-            if (bitmap == null || price.length() == 0) return false;
-            if (e.getAction() == MotionEvent.ACTION_DOWN) {
-                RectF r = overlayRect();
-                dragging = r.contains(e.getX(), e.getY());
-                downX = e.getX(); downY = e.getY();
-                return true;
-            }
-            if (e.getAction() == MotionEvent.ACTION_MOVE && dragging) {
-                boxX = clamp(boxX + (e.getX()-downX)/Math.max(1,imageRect.width()), 0, 1-boxW);
-                boxY = clamp(boxY + (e.getY()-downY)/Math.max(1,imageRect.height()), 0, 1-boxH);
-                downX=e.getX(); downY=e.getY(); invalidate(); return true;
-            }
-            if (e.getAction() == MotionEvent.ACTION_UP) { dragging=false; return true; }
-            return true;
+        Bitmap renderExport(String value){
+            Bitmap copy=bitmap.copy(Bitmap.Config.ARGB_8888,true);Canvas c=new Canvas(copy);
+            RectF r=new RectF(boxX*copy.getWidth(),boxY*copy.getHeight(),(boxX+boxW)*copy.getWidth(),(boxY+boxH)*copy.getHeight());
+            Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);p.setColor(Color.WHITE);c.drawRect(r,p);p.setColor(Color.BLACK);p.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);p.setTextAlign(Paint.Align.CENTER);p.setTextSize(r.height()*.62f);
+            c.drawText(value,r.centerX(),r.centerY()-(p.ascent()+p.descent())/2,p);return copy;
         }
-
-        Bitmap renderExport() {
-            Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, true);
-            if (price.length() == 0) return copy;
-            Canvas c = new Canvas(copy);
-            RectF r = new RectF(boxX*copy.getWidth(), boxY*copy.getHeight(),
-                (boxX+boxW)*copy.getWidth(), (boxY+boxH)*copy.getHeight());
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(Color.WHITE); c.drawRect(r,p);
-            p.setColor(Color.BLACK); p.setTypeface(android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.BOLD));
-            p.setTextAlign(Paint.Align.CENTER); p.setTextSize(r.height()*0.62f);
-            c.drawText(price,r.centerX(),r.centerY()-(p.ascent()+p.descent())/2f,p);
-            return copy;
-        }
-        float clamp(float v,float min,float max) { return Math.max(min,Math.min(max,v)); }
+        float clamp(float v,float min,float max){return Math.max(min,Math.min(max,v));}
     }
 }
