@@ -399,7 +399,6 @@ public final class MainActivity extends Activity {
                 if(api!=null) api.recycle();
             }
             if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
-        });            if(batchEnd<sourceImages.size()&&!isFinishing()) enqueueFolderPreanalysis(batchEnd);
         });
     }
 
