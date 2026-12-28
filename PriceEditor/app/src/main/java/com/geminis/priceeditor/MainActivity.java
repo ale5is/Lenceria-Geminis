@@ -136,7 +136,8 @@ public final class MainActivity extends Activity {
     }
     private void saveCatalog() {
         JSONArray a=new JSONArray(); for(JSONObject o:catalog) a.put(o);
-        getSharedPreferences(PREFS,0).edit().putString(KEY,a.toString()).apply();
+        if(!getSharedPreferences(PREFS,0).edit().putString(KEY,a.toString()).commit())
+            throw new IllegalStateException("No se pudo confirmar el catálogo local");
     }
     private DocumentFile folder(Uri tree) { return tree==null?null:DocumentFile.fromTreeUri(this,tree); }
 
@@ -248,8 +249,11 @@ public final class MainActivity extends Activity {
 
     private void collectImages(DocumentFile directory,ArrayList<DocumentFile> result) {
         for(DocumentFile child:directory.listFiles()) {
-            if(child.isDirectory()) collectImages(child,result);
-            else if(child.isFile() && child.getType()!=null && child.getType().startsWith("image/")) result.add(child);
+            String name=child.getName()==null?"":child.getName();
+            if(child.isDirectory()) {
+                if(!name.startsWith("Imagenes editadas - ")) collectImages(child,result);
+            } else if(child.isFile()&&!name.contains(".pending.")
+                &&child.getType()!=null&&child.getType().startsWith("image/")) result.add(child);
         }
     }
     private boolean openImage(Uri uri,String name) {
@@ -780,31 +784,53 @@ public final class MainActivity extends Activity {
         if(value.isEmpty()) { toast("Ingresá un precio"); return; }
         DocumentFile outDir=folder(sourceTree);
         if(outDir==null||!outDir.isDirectory()) { toast("Primero abrí la carpeta de imágenes"); chooseFolder(PICK_SOURCE_FOLDER); return; }
+        DocumentFile temporary=null;
+        Bitmap rendered=null;
         try {
-            int version=1; JSONObject old=findByOriginal(currentImageUri.toString());
-            if(old!=null) version=old.optInt("version",0)+1;
-            String base=currentName.replaceAll("\\.[^.]+$","");
+            JSONObject old=findByOriginal(currentImageUri.toString());
             DocumentFile dailyDir=getOrCreateDailyEditedFolder(outDir);
-            String filename=base+"_editado_"+String.format(Locale.ROOT,"%03d",version)+".png";
-            DocumentFile file=dailyDir.createFile("image/png",filename);
-            if(file==null) throw new IllegalStateException("No se pudo crear archivo en carpeta de editados");
-            Bitmap rendered=editor.renderExport(value);
-            OutputStream stream=getContentResolver().openOutputStream(file.getUri(),"w");
-            if(stream==null) throw new IllegalStateException("No se pudo escribir imagen");
-            try { if(!rendered.compress(Bitmap.CompressFormat.PNG,100,stream)) throw new IllegalStateException("Falló la codificación PNG"); stream.flush(); }
-            finally { stream.close(); rendered.recycle(); }
+            String base=currentName.replaceAll("\\.[^.]+$","").replaceAll("[\\\\/:*?\"<>|]","_");
+            int version=old==null?1:old.optInt("version",0)+1;
+            String filename;
+            do {
+                filename=base+"_editado_"+String.format(Locale.ROOT,"%03d",version)+".png";
+                version++;
+            } while(dailyDir.findFile(filename)!=null);
+            version--;
+            String pendingName=base+"_editado_"+String.format(Locale.ROOT,"%03d",version)+".pending.png";
+            temporary=dailyDir.createFile("image/png",pendingName);
+            if(temporary==null) throw new IllegalStateException("No se pudo preparar el archivo de edición");
+            rendered=editor.renderExport(value);
+            OutputStream stream=getContentResolver().openOutputStream(temporary.getUri(),"w");
+            if(stream==null) throw new IllegalStateException("No se pudo escribir la imagen");
+            try {
+                if(!rendered.compress(Bitmap.CompressFormat.PNG,100,stream))
+                    throw new IllegalStateException("Falló la codificación PNG");
+                stream.flush();
+            } finally { stream.close(); }
+            rendered.recycle(); rendered=null;
+            if(!temporary.renameTo(filename))
+                throw new IllegalStateException("No se pudo confirmar el guardado de la imagen");
+            DocumentFile saved=dailyDir.findFile(filename);
+            if(saved==null||!saved.isFile()||saved.length()<=0)
+                throw new IllegalStateException("No se pudo verificar la imagen guardada");
             JSONObject item=old==null?new JSONObject():old;
             item.put("id",old==null?System.currentTimeMillis():old.optLong("id"));
             item.put("type",old==null?currentType:old.optString("type",currentType));
             item.put("number",old==null?nextNumber():old.optInt("number",nextNumber()));
             item.put("name",currentName); item.put("originalUri",currentImageUri.toString());
-            item.put("editedUri",file.getUri().toString());
+            item.put("editedUri",saved.getUri().toString());
             item.put("originalPrice",original); item.put("currentPrice",value);
             item.put("ocr",currentOcr); item.put("version",version);
             if(old==null) catalog.add(item);
-            saveCatalog(); editor.setPrice(value);
-            toast("Guardado en la carpeta de editados: "+filename);
-        } catch(Exception e) { toast("No se pudo guardar: "+e.getMessage()); }
+            saveCatalog();
+            editor.setPrice(value);
+            toast("Edición guardada automáticamente: "+filename);
+        } catch(Exception e) {
+            if(temporary!=null&&temporary.exists()) temporary.delete();
+            if(rendered!=null&&!rendered.isRecycled()) rendered.recycle();
+            toast("No se pudo completar el guardado: "+e.getMessage());
+        }
     }
     private int nextNumber() { int n=1; for(JSONObject o:catalog)n=Math.max(n,o.optInt("number",0)+1); return n; }
 
