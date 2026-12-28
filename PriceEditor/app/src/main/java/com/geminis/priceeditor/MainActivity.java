@@ -374,7 +374,7 @@ public final class MainActivity extends Activity {
                         detectedOldPrice=saved==null?price:saved.optString("originalPrice",price);
                         updateOcrStatus(recognized.isEmpty()?"No se detectaron textos; podés revisar manualmente.":
                             "Análisis automático completo · Precio: "+(detectedOldPrice.isEmpty()?"no detectado; revisar etiqueta":
-                            "$"+formatPrice(detectedOldPrice))+" · Texto reconocido guardado.");
+                            "$"+detectedOldPrice)+" · Texto reconocido guardado.");
                     }
                 });
             } catch(Exception e) { runOnUiThread(()->{
