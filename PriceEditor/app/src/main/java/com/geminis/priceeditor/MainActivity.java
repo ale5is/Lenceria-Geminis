@@ -13,6 +13,7 @@ import android.graphics.RectF;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.os.Bundle;
+import android.os.Environment;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -25,6 +26,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import androidx.documentfile.provider.DocumentFile;
+import androidx.core.content.FileProvider;
 import com.googlecode.tesseract.android.TessBaseAPI;
 import com.googlecode.tesseract.android.ResultIterator;
 import org.json.JSONArray;
@@ -45,7 +47,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 public final class MainActivity extends Activity {
-    private static final int PICK_SOURCE_FOLDER=10, PICK_OUTPUT_FOLDER=11, EXPORT_SHEET=12;
+    private static final int PICK_SOURCE_FOLDER=10, EXPORT_SHEET=12;
     private static final String PREFS="priceeditor_catalog", KEY="items";
     private static final int OCR_ANALYSIS_VERSION=13;
     private static final Pattern PRICE_CANDIDATE_PATTERN=Pattern.compile("(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?(?:[0-9]{1,3}(?:[.,][0-9]{3})+|[0-9]{4,9})(?![\\p{L}\\d])|(?<![\\p{L}\\d])(?:(?:AR\\$|ARS|\\$)\\s*)?[0-9]{1,3}(?![\\p{L}\\d])");
@@ -67,8 +69,9 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         sourceTree=readUri("source");
-        outputTree=readUri("output");
         loadCatalog();
+        try { initializeOutputFolder(); }
+        catch(Exception e) { toast("No se pudo preparar la carpeta automática de guardado: "+e.getMessage()); }
         showMainMenu();
     }
 
@@ -77,12 +80,11 @@ public final class MainActivity extends Activity {
         TextView title=heading("PriceEditor · Lencería Géminis");
         root.addView(title);
         TextView help=new TextView(this);
-        help.setText("Abrí una carpeta de productos. Vas a recorrer las imágenes una por una, como en WhatsApp, y editar cada precio. Al finalizar podrás revisar y compartir las imágenes editadas.");
+        help.setText("Abrí una carpeta de productos. PriceEditor crea automáticamente una carpeta independiente para guardar las imágenes editadas, sin modificar los originales.");
         help.setPadding(0,8,0,18); root.addView(help);
         addButton(root,"Elegir carpeta de imágenes (origen)",v->chooseFolder(PICK_SOURCE_FOLDER));
-        addButton(root,"Elegir carpeta de guardado (destino)",v->chooseFolder(PICK_OUTPUT_FOLDER));
         TextView paths=new TextView(this);
-        paths.setText("Origen: "+(sourceTree==null?"sin elegir":folderLabel(sourceTree))+"\nDestino: "+(outputTree==null?"sin elegir":folderLabel(outputTree)));
+        paths.setText("Origen: "+(sourceTree==null?"sin elegir":folderLabel(sourceTree))+"\nDestino automático: Pictures/PriceEditor");
         paths.setPadding(0,8,0,12); root.addView(paths);
         addButton(root,"Importar imágenes",v->showFolderImages());
         addButton(root,"Ver imágenes editadas",v->showOutputScreen());
@@ -162,7 +164,21 @@ public final class MainActivity extends Activity {
         if(!getSharedPreferences(PREFS,0).edit().putString(KEY,a.toString()).commit())
             throw new IllegalStateException("No se pudo confirmar el catálogo local");
     }
-    private DocumentFile folder(Uri tree) { return tree==null?null:DocumentFile.fromTreeUri(this,tree); }
+    private void initializeOutputFolder() throws Exception {
+        File base=getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+        if(base==null) base=getFilesDir();
+        File root=new File(base,"PriceEditor");
+        if(!root.exists()&&!root.mkdirs()) throw new IllegalStateException("No se pudo crear "+root.getAbsolutePath());
+        if(!root.isDirectory()||!root.canWrite()) throw new IllegalStateException("La carpeta automática no permite escritura");
+        outputTree=Uri.fromFile(root);
+        persistUri("output",outputTree);
+    }
+
+    private DocumentFile folder(Uri tree) {
+        if(tree==null) return null;
+        if("file".equalsIgnoreCase(tree.getScheme())) return DocumentFile.fromFile(new File(tree.getPath()));
+        return DocumentFile.fromTreeUri(this,tree);
+    }
 
     private void showFolderImages() {
         DocumentFile dir=folder(sourceTree);
@@ -909,6 +925,7 @@ public final class MainActivity extends Activity {
     private void shareImageUris(ArrayList<Uri> uris) {
         if(uris==null||uris.isEmpty()) { toast("Seleccioná al menos una imagen"); return; }
         try {
+            for(int i=0;i<uris.size();i++) uris.set(i,shareableUri(uris.get(i)));
             Intent send;
             if(uris.size()==1) {
                 send=new Intent(Intent.ACTION_SEND);
@@ -930,12 +947,18 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private Uri shareableUri(Uri uri) {
+        if(uri!=null&&"file".equalsIgnoreCase(uri.getScheme()))
+            return FileProvider.getUriForFile(this,getPackageName()+".fileprovider",new File(uri.getPath()));
+        return uri;
+    }
+
     private void shareEditedImage() {
         if(currentImageUri==null) { toast("Primero abrí un artículo"); return; }
         JSONObject item=findByOriginal(currentImageUri.toString());
         String edited=item==null?"":item.optString("editedUri","");
         if(edited.isEmpty()) { toast("Primero guardá una edición del precio"); return; }
-        Uri uri=Uri.parse(edited);
+        Uri uri=shareableUri(Uri.parse(edited));
         try {
             // La URI del documento editado se comparte con permiso temporal de lectura.
             Intent send=new Intent(Intent.ACTION_SEND);
@@ -990,12 +1013,8 @@ public final class MainActivity extends Activity {
         if(editor==null||!editor.hasDetectedPriceBox) { toast("No se guardó: el precio original todavía no tiene un recuadro detectado con precisión."); return; }
         DocumentFile outDir=folder(outputTree);
         if(outDir==null||!outDir.isDirectory()) {
-            toast("Elegí primero una carpeta de guardado distinta de la carpeta de imágenes");
-            chooseFolder(PICK_OUTPUT_FOLDER); return;
-        }
-        if(isSameOrDescendantTree(outputTree,sourceTree)) {
-            toast("La carpeta de guardado no puede ser la carpeta de imágenes ni estar dentro de ella. Elegí otra ubicación.");
-            chooseFolder(PICK_OUTPUT_FOLDER); return;
+            try { initializeOutputFolder(); outDir=folder(outputTree); }
+            catch(Exception e) { toast("No se pudo preparar la carpeta automática: "+e.getMessage()); return; }
         }
         DocumentFile temporary=null;
         Bitmap rendered=null;
@@ -1133,25 +1152,11 @@ public final class MainActivity extends Activity {
         if(result!=RESULT_OK||data==null)return;
         Uri uri=data.getData(); if(uri==null)return;
         try {
-            if(request==PICK_SOURCE_FOLDER||request==PICK_OUTPUT_FOLDER) {
+            if(request==PICK_SOURCE_FOLDER) {
                 getContentResolver().takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-                if(request==PICK_SOURCE_FOLDER) {
-                    if(isSameOrDescendantTree(outputTree,uri)) {
-                        toast("La carpeta de origen no puede contener la carpeta de guardado. Elegí otra carpeta de origen.");
-                        return;
-                    }
-                    sourceTree=uri; persistUri("source",uri);
-                    toast("Carpeta de imágenes seleccionada");
-                    showFolderImages();
-                } else {
-                    if(isSameOrDescendantTree(uri,sourceTree)) {
-                        toast("Destino rechazado: debe estar fuera de la carpeta de imágenes importadas.");
-                        return;
-                    }
-                    outputTree=uri; persistUri("output",uri);
-                    toast("Carpeta de guardado independiente seleccionada");
-                    showMainMenu();
-                }
+                sourceTree=uri; persistUri("source",uri);
+                toast("Carpeta de imágenes seleccionada · el destino se crea automáticamente fuera de ella");
+                showFolderImages();
             } else if(request==EXPORT_SHEET) {
                 OutputStream out=getContentResolver().openOutputStream(uri,"w");
                 if(out==null)throw new IllegalStateException("No se pudo crear planilla");
