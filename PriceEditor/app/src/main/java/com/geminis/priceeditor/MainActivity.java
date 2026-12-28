@@ -19,13 +19,19 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import com.googlecode.tesseract.android.TessBaseAPI;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
     private static final int PICK_IMAGE = 10, SAVE_IMAGE = 11;
     private EditorView editor;
     private String newPrice = "0";
+    private final ExecutorService ocrExecutor = Executors.newSingleThreadExecutor();
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -54,6 +60,10 @@ public final class MainActivity extends Activity {
             startActivityForResult(i, PICK_IMAGE);
         });
         root.addView(pick);
+        Button ocr = new Button(this);
+        ocr.setText("Leer texto de la imagen (offline)");
+        ocr.setOnClickListener(v -> runOfflineOcr());
+        root.addView(ocr);
         Button edit = new Button(this);
         edit.setText("Editar precio");
         edit.setOnClickListener(v -> showPriceDialog());
@@ -73,6 +83,77 @@ public final class MainActivity extends Activity {
         });
         root.addView(save);
         setContentView(root);
+    }
+
+    private void runOfflineOcr() {
+        if (editor.bitmap == null) {
+            Toast.makeText(this, "Primero seleccioná una imagen", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Bitmap source = editor.bitmap;
+        Toast.makeText(this, "Leyendo imagen localmente…", Toast.LENGTH_SHORT).show();
+        ocrExecutor.execute(() -> {
+            TessBaseAPI api = new TessBaseAPI();
+            try {
+                File base = new File(getFilesDir(), "tesseract");
+                File data = new File(base, "tessdata");
+                if (!data.exists() && !data.mkdirs()) throw new IllegalStateException("No se pudo crear tessdata");
+                copyAssetIfMissing("tessdata/spa.traineddata", new File(data, "spa.traineddata"));
+                copyAssetIfMissing("tessdata/eng.traineddata", new File(data, "eng.traineddata"));
+                Bitmap input = source;
+                int maxSide = Math.max(source.getWidth(), source.getHeight());
+                if (maxSide > 1600) {
+                    float scale = 1600f / maxSide;
+                    input = Bitmap.createScaledBitmap(source,
+                        Math.max(1, Math.round(source.getWidth() * scale)),
+                        Math.max(1, Math.round(source.getHeight() * scale)), true);
+                }
+                if (!api.init(base.getAbsolutePath(), "spa+eng")) {
+                    throw new IllegalStateException("No se pudieron cargar los modelos OCR");
+                }
+                api.setImage(input);
+                String recognized = api.getUTF8Text();
+                if (input != source) input.recycle();
+                runOnUiThread(() -> {
+                    TextView result = new TextView(MainActivity.this);
+                    result.setText(recognized == null || recognized.trim().isEmpty()
+                        ? "No se detectó texto legible." : recognized);
+                    result.setTextIsSelectable(true);
+                    result.setTextSize(16);
+                    result.setPadding(20, 12, 20, 12);
+                    new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("Texto reconocido · procesamiento local")
+                        .setView(result)
+                        .setPositiveButton("Cerrar", null)
+                        .show();
+                });
+            } catch (Exception ex) {
+                runOnUiThread(() -> Toast.makeText(MainActivity.this,
+                    "No se pudo leer la imagen: " + ex.getMessage(), Toast.LENGTH_LONG).show());
+            } finally {
+                api.recycle();
+            }
+        });
+    }
+
+    private void copyAssetIfMissing(String assetPath, File target) throws Exception {
+        if (target.isFile() && target.length() > 0) return;
+        InputStream in = getAssets().open(assetPath);
+        FileOutputStream out = new FileOutputStream(target);
+        byte[] buffer = new byte[8192];
+        int count;
+        try {
+            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            out.getFD().sync();
+        } finally {
+            in.close();
+            out.close();
+        }
+    }
+
+    @Override protected void onDestroy() {
+        ocrExecutor.shutdownNow();
+        super.onDestroy();
     }
 
     private void showPriceDialog() {
